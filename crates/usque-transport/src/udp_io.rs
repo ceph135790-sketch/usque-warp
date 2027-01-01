@@ -490,6 +490,56 @@ impl UdpBatchIo {
         Ok(1)
     }
 
+    /// Perform one non-blocking read after the socket's readiness future has
+    /// fired. Returning None hands control back to the caller's select loop,
+    /// which is essential while both Direct and Helper ingress are live.
+    async fn try_recv_ready(
+        &self,
+        output: &mut RecvBatch,
+        cancel: &CancellationToken,
+    ) -> io::Result<Option<usize>> {
+        let mode = self.mode();
+        let result = self.socket.try_io(Interest::READABLE, || {
+            #[cfg(any(test, feature = "fault-injection"))]
+            if let Some(result) = self.injected_receive() {
+                return result;
+            }
+            match mode {
+                UdpBatchMode::Portable => portable::try_recv_batch(
+                    &self.socket,
+                    self.local_address,
+                    output,
+                    &self.quality,
+                    self.receive_observation.as_deref(),
+                ),
+                UdpBatchMode::SendMmsgRecvMmsg => self.try_recv_batch_unix(output),
+            }
+        });
+        match result {
+            // An all-discarded drain is not a socket failure. Yield before
+            // returning to the fair Direct/Helper selector.
+            Ok(0) => {
+                tokio::task::yield_now().await;
+                Ok(None)
+            }
+            Ok(count) => Ok(Some(count)),
+            Err(error) if is_receive_pool_exhausted(&error) => {
+                self.pool.wait_for_capacity(cancel).await?;
+                Ok(None)
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(None),
+            Err(error) if mode == UdpBatchMode::SendMmsgRecvMmsg => {
+                if let Some(reason) = batch_unavailable_reason(&error) {
+                    self.switch_to_portable(reason);
+                    Ok(None)
+                } else {
+                    Err(error)
+                }
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     pub async fn recv_batch(
         &self,
         output: &mut RecvBatch,
@@ -498,14 +548,25 @@ impl UdpBatchIo {
         output.clear();
         if let Some(relay) = &self.relay {
             if relay.direct_started() && !relay.switched() {
-                // Both ingress paths stay live during handoff. A helper packet
-                // is tagged separately so it can never validate the direct path.
-                tokio::select! {
-                    _ = cancel.cancelled() => return Err(cancelled_error()),
-                    ready = self.socket.readable() => ready?,
-                    data = relay.receive(cancel) => {
-                        if let Some(data) = data? {
-                            return self.push_helper_datagram(output, data, relay, cancel).await;
+                // Keep both futures in the selector on every iteration. A
+                // spurious Direct readiness or WouldBlock must not suspend
+                // Helper ingress until the next physical packet arrives.
+                loop {
+                    if relay.switched() {
+                        break;
+                    }
+                    tokio::select! {
+                        _ = cancel.cancelled() => return Err(cancelled_error()),
+                        ready = self.socket.readable() => {
+                            ready?;
+                            if let Some(count) = self.try_recv_ready(output, cancel).await? {
+                                return Ok(count);
+                            }
+                        }
+                        data = relay.receive(cancel), if !relay.switched() => {
+                            if let Some(data) = data? {
+                                return self.push_helper_datagram(output, data, relay, cancel).await;
+                            }
                         }
                     }
                 }
@@ -515,44 +576,11 @@ impl UdpBatchIo {
         }
         loop {
             tokio::select! {
-                biased;
                 _ = cancel.cancelled() => return Err(cancelled_error()),
                 ready = self.socket.readable() => ready?,
             }
-            let mode = self.mode();
-            let result = self.socket.try_io(Interest::READABLE, || {
-                #[cfg(any(test, feature = "fault-injection"))]
-                if let Some(result) = self.injected_receive() {
-                    return result;
-                }
-                match mode {
-                    UdpBatchMode::Portable => portable::try_recv_batch(
-                        &self.socket,
-                        self.local_address,
-                        output,
-                        &self.quality,
-                        self.receive_observation.as_deref(),
-                    ),
-                    UdpBatchMode::SendMmsgRecvMmsg => self.try_recv_batch_unix(output),
-                }
-            });
-            match result {
-                // An all-discarded drain is not a socket failure. Yield before
-                // retrying so cancellation and other actors still make progress.
-                Ok(0) => tokio::task::yield_now().await,
-                Ok(count) => return Ok(count),
-                Err(error) if is_receive_pool_exhausted(&error) => {
-                    self.pool.wait_for_capacity(cancel).await?;
-                }
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
-                Err(error) if mode == UdpBatchMode::SendMmsgRecvMmsg => {
-                    if let Some(reason) = batch_unavailable_reason(&error) {
-                        self.switch_to_portable(reason);
-                        continue;
-                    }
-                    return Err(error);
-                }
-                Err(error) => return Err(error),
+            if let Some(count) = self.try_recv_ready(output, cancel).await? {
+                return Ok(count);
             }
         }
     }

@@ -404,6 +404,7 @@ impl PreparedTcpSocket {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegionHandoffLogPhase {
     ConnectIpAccepted,
+    HelperPinned,
     DirectStarted,
     ProbeCreated,
     ProbeSent,
@@ -417,6 +418,7 @@ impl RegionHandoffLogPhase {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::ConnectIpAccepted => "connect_ip_accepted",
+            Self::HelperPinned => "helper_pinned",
             Self::DirectStarted => "direct_started",
             Self::ProbeCreated => "probe_created",
             Self::ProbeSent => "probe_sent",

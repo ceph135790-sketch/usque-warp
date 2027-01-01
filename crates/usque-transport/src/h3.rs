@@ -912,6 +912,19 @@ impl DirectQuicWarmup {
         self.deadline
     }
 
+    fn next_wakeup(&self, now: Instant) -> Option<Instant> {
+        let deadline = self.deadline?;
+        Some(
+            self.connection
+                .timeout()
+                .map_or(deadline, |timeout| deadline.min(now + timeout)),
+        )
+    }
+
+    fn on_timeout(&mut self) {
+        self.connection.on_timeout();
+    }
+
     fn is_expired(&self, now: Instant) -> bool {
         self.deadline.is_some_and(|deadline| now >= deadline)
     }
@@ -1765,10 +1778,14 @@ async fn drive_h3_actor(
 
         let quic_deadline =
             Instant::now() + connection.timeout().unwrap_or(Duration::from_secs(60));
+        let warmup_now = Instant::now();
         let warmup_deadline = direct_warmup
             .as_ref()
-            .and_then(DirectQuicWarmup::deadline)
-            .unwrap_or_else(|| Instant::now() + Duration::from_secs(86_400));
+            .and_then(|warmup| warmup.next_wakeup(warmup_now))
+            .unwrap_or_else(|| warmup_now + Duration::from_secs(86_400));
+        let warmup_active = direct_warmup
+            .as_ref()
+            .is_some_and(DirectQuicWarmup::is_started);
         let wire_deadline = wire_datagrams
             .front()
             .map(|datagram| Instant::from_std(datagram.send_info.at))
@@ -2030,7 +2047,13 @@ async fn drive_h3_actor(
             _ = sleep_until(wire_deadline), if !wire_datagrams.is_empty() && !wire_is_due => {}
             _ = sleep_until(Instant::from_std(pmtu_suppressed_until.unwrap_or_else(StdInstant::now))), if pmtu_suppressed_until.is_some() => {}
             _ = sleep_until(quic_deadline) => connection.on_timeout(),
-            _ = sleep_until(warmup_deadline), if direct_warmup.as_ref().is_some_and(DirectQuicWarmup::is_started) => {},
+            _ = sleep_until(warmup_deadline), if warmup_active => {
+                if let Some(warmup) = direct_warmup.as_mut()
+                    && !warmup.is_expired(Instant::now())
+                {
+                    warmup.on_timeout();
+                }
+            },
             _ = keepalive.tick(), if connection.is_established() => {
                 if l4.as_ref().is_none_or(crate::l4::L4Actor::has_activity) {
                 connection

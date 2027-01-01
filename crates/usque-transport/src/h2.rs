@@ -45,8 +45,8 @@ use crate::connect_ip_control::{
 use crate::network_quality::NetworkQualityTelemetry;
 use crate::packet_batch::{PacketBatch, PacketBatchResult};
 use crate::socket::{LeasedIo, SocketPrepareError, SocketProtector, noop_socket_protector};
-use crate::telemetry::{ConnectionAttemptTelemetry, ConnectionEventType};
 use crate::tcp::TcpStream;
+use crate::telemetry::{ConnectionAttemptTelemetry, ConnectionEventType};
 
 const CONNECT_URI: &str = "https://cloudflareaccess.com/";
 const H2_ALPN: &[u8] = b"\x02h2";

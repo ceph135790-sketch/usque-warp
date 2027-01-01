@@ -399,9 +399,6 @@ impl PreparedTcpSocket {
     }
 }
 
-/// Called immediately after a socket is created and before any endpoint
-/// connection or packet is attempted.
-#[async_trait]
 /// A privacy-safe event from the temporary Exit Region helper-to-direct
 /// handoff. Platforms may persist these in their native application logger.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -443,6 +440,9 @@ pub struct RegionHandoffLogRecord {
     pub probe_packets_sent: u64,
 }
 
+/// Called immediately after a socket is created and before any endpoint
+/// connection or packet is attempted.
+#[async_trait]
 pub trait SocketProtector: Send + Sync {
     fn protect(&self, socket: SocketHandle) -> Result<(), String>;
 

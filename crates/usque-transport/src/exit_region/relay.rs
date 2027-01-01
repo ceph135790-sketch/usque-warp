@@ -1,13 +1,11 @@
 //! Temporary HTTP/2 packet carrier for the initial QUIC path.
 /// The original, authorized UDP socket remains bound for the later handoff.
 use super::*;
-use crate::internal_network::InternalUdp;
 use crate::proxy_exit::ProxyDialer;
 use crate::tcp::{DialError, FlowClass, TcpDialer, TcpStream, TcpTarget};
 use bytes::Bytes;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
-use tokio::io::AsyncReadExt;
 use tokio::sync::{Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 
@@ -150,7 +148,7 @@ impl Setup {
             };
             Ok::<_, TransportError>(Arc::new(Relay {
                 peer,
-                channel: RwLock::new(Some(Channel::H2(carrier))),
+                channel: RwLock::new(Some(Channel { carrier })),
                 observation: self.observation.clone(),
                 direct_started: CancellationToken::new(),
                 switched: CancellationToken::new(),
@@ -167,88 +165,44 @@ impl Setup {
     }
 }
 
-enum Channel {
-    /// Retained for compatibility with the earlier SOCKS5-UDP relay and tests.
-    Datagram {
-        udp: InternalUdp,
-        control: Option<Mutex<TcpStream>>,
-    },
-    H2(H2Carrier),
+struct Channel {
+    carrier: H2Carrier,
 }
 
 impl Channel {
-    async fn send(&self, peer: SocketAddr, payload: &[u8]) -> Result<(), DialError> {
-        match self {
-            Self::Datagram { udp, control } => {
-                let packet = if control.is_some() {
-                    crate::proxy_udp::encode_datagram(
-                        &TcpTarget::address(peer),
-                        payload,
-                        crate::chain_udp::MAX_PAYLOAD,
-                    )?
-                    .into()
-                } else {
-                    Bytes::copy_from_slice(payload)
-                };
-                udp.send_owned(packet).await
-            }
-            Self::H2(carrier) => {
-                let packet = encode_udp_ip_packet(carrier.local, carrier.peer, payload)?;
-                carrier
-                    .send
-                    .lock()
-                    .await
-                    .send_packet(&packet)
-                    .await
-                    .map_err(|_| DialError::Closed)
-            }
-        }
+    async fn send(&self, payload: &[u8]) -> Result<(), DialError> {
+        let packet = encode_udp_ip_packet(self.carrier.local, self.carrier.peer, payload)?;
+        self.carrier
+            .send
+            .lock()
+            .await
+            .send_packet(&packet)
+            .await
+            .map_err(|_| DialError::Closed)
     }
 
-    async fn receive(&self, peer: SocketAddr) -> Result<Bytes, DialError> {
-        match self {
-            Self::Datagram { udp, control: None } => udp.recv().await,
-            Self::Datagram {
-                udp,
-                control: Some(control),
-            } => {
-                let mut control = control.lock().await;
-                loop {
-                    let data = tokio::select! {
-                        biased;
-                        _ = control.read_u8() => return Err(DialError::Closed),
-                        result = udp.recv() => result?,
-                    };
-                    let (source, data) = crate::proxy_udp::decode(data)?;
-                    if source.socket_address() == Some(peer) {
-                        return Ok(data);
-                    }
-                }
+    async fn receive(&self) -> Result<Bytes, DialError> {
+        loop {
+            let packet = self
+                .carrier
+                .receive
+                .lock()
+                .await
+                .receive_packet()
+                .await
+                .map_err(|_| DialError::Closed)?;
+            if let Some(payload) =
+                decode_udp_ip_packet(&packet, self.carrier.local, self.carrier.peer)
+            {
+                return Ok(payload);
             }
-            Self::H2(carrier) => loop {
-                let packet = carrier
-                    .receive
-                    .lock()
-                    .await
-                    .receive_packet()
-                    .await
-                    .map_err(|_| DialError::Closed)?;
-                if let Some(payload) = decode_udp_ip_packet(&packet, carrier.local, carrier.peer) {
-                    return Ok(payload);
-                }
-            },
         }
     }
 
     async fn shutdown(&mut self) {
-        match self {
-            Self::Datagram { udp, .. } => udp.shutdown().await,
-            Self::H2(carrier) => {
-                if let Some(driver) = carrier.driver.take() {
-                    driver.abort();
-                    let _ = driver.wait().await;
-                }
-            }
+        if let Some(driver) = self.carrier.driver.take() {
+            driver.abort();
+            let _ = driver.wait().await;
         }
     }
 }
@@ -509,7 +463,7 @@ impl Relay {
             biased;
             _ = cancel.cancelled() => Err(io::ErrorKind::Interrupted.into()),
             _ = self.direct_started.cancelled() => Ok(false),
-            result = channel.send(peer, payload) =>
+            result = channel.send(payload) =>
                 result.map(|_| true).map_err(|_| io::ErrorKind::BrokenPipe.into()),
         }
     }
@@ -526,7 +480,7 @@ impl Relay {
             biased;
             _ = cancel.cancelled() => Err(io::ErrorKind::Interrupted.into()),
             _ = self.switched.cancelled() => Ok(None),
-            result = channel.receive(self.peer) =>
+            result = channel.receive() =>
                 result.map(Some).map_err(|_| io::ErrorKind::BrokenPipe.into()),
         }
     }

@@ -429,6 +429,7 @@ internal class AndroidLogStore internal constructor(
                 "connect_ip_accepted",
                 "direct_started",
                 "probe_created",
+                "probe_queued",
                 "probe_sent",
                 "direct_quic_accepted",
                 "direct_data_plane_confirmed",

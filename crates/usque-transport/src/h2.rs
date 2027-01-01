@@ -1900,14 +1900,14 @@ mod tests {
             RegionError::HelperUnavailable,
             RegionError::Timeout,
         ] {
+            let detail = reason.to_string();
             let failure = TransportError::ExitRegion(reason)
                 .failure(Some(Transport::Http3), None);
-            assert_eq!(failure.code, Code::PacketReceiveFailed, "{reason:?}");
-            assert_eq!(failure.stage, Stage::PacketReceive, "{reason:?}");
-            assert!(failure.retryable, "{reason:?}");
-            assert!(!failure.fallback_allowed, "{reason:?}");
+            assert_eq!(failure.code, Code::PacketReceiveFailed, "{detail}");
+            assert_eq!(failure.stage, Stage::PacketReceive, "{detail}");
+            assert!(failure.retryable, "{detail}");
+            assert!(!failure.fallback_allowed, "{detail}");
             assert_eq!(failure.transport, Some(Transport::Http3));
-            let detail = reason.to_string();
             assert_eq!(failure.sanitized_detail.as_deref(), Some(detail.as_str()));
         }
 

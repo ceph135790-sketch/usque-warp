@@ -14,8 +14,8 @@ const DNS_PORT: u16 = 53;
 static NEXT_PROBE_ID: AtomicU32 = AtomicU32::new(1);
 
 /// One DNS request and the tuple needed to identify its response.
-/// The WARP address is taken from Cloudflare's CONNECT-IP ADDRESS_ASSIGN
-/// capsule; no synthetic or hard-coded client address is used.
+/// The WARP address comes from ADDRESS_ASSIGN when advertised, otherwise
+/// from the authenticated MasqueTlsIdentity; no synthetic address is used.
 #[derive(Debug, Clone)]
 pub(crate) struct Probe {
     packet: Vec<u8>,
@@ -208,7 +208,7 @@ fn parse_udp_packet(
             if header_length < 20
                 || total_length > packet.len()
                 || total_length < header_length + 8
-                || u16::from_be_bytes([packet[6], packet[7]]) & 0x1fff != 0
+                || u16::from_be_bytes([packet[6], packet[7]]) & 0x3fff != 0
             {
                 return None;
             }

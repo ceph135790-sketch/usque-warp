@@ -2005,7 +2005,7 @@ impl RegionHandoff {
             return;
         }
         match self.stability_started_at {
-            Some(started) => {
+            Some(_) => {
                 if self.last_stability_sample_at.is_none_or(|last| {
                     now.saturating_duration_since(last) >= QUALITY_SAMPLE_INTERVAL
                 }) {

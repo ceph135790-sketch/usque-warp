@@ -8,7 +8,7 @@ use usque_protocol::PeerNetworkState;
 
 const DNS_SERVER_V4: Ipv4Addr = Ipv4Addr::new(1, 1, 1, 1);
 const DNS_SERVER_V6: Ipv6Addr =
-    Ipv6Addr::new(0x2606, 0x4700, 0, 0, 0, 0, 0x1111, 0x1111);
+    Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111);
 const DNS_PORT: u16 = 53;
 
 static NEXT_PROBE_ID: AtomicU32 = AtomicU32::new(1);
@@ -46,7 +46,14 @@ impl Probe {
             IpAddr::V6(DNS_SERVER_V6)
         };
         let dns = dns_query(transaction_id);
-        let packet = build_udp_packet(source, destination, source_port, DNS_PORT, &dns)?;
+        let packet = build_udp_packet(
+            source,
+            destination,
+            source_port,
+            DNS_PORT,
+            &dns,
+            sequence as u16,
+        )?;
 
         Some(Self {
             packet,
@@ -113,7 +120,7 @@ fn dns_query(transaction_id: u16) -> Vec<u8> {
     dns.extend_from_slice(&1_u16.to_be_bytes()); // one question
     dns.extend_from_slice(&[0; 6]); // answer, authority and additional counts
     dns.extend_from_slice(&[
-        9, b'c', b'l', b'o', b'u', b'd', b'f', b'l', b'a', b'r',
+        10, b'c', b'l', b'o', b'u', b'd', b'f', b'l', b'a', b'r', b'e',
         3, b'c', b'o', b'm',
         0,
     ]);
@@ -128,6 +135,7 @@ fn build_udp_packet(
     source_port: u16,
     destination_port: u16,
     payload: &[u8],
+    packet_id: u16,
 ) -> Option<Vec<u8>> {
     let udp_length = 8_usize.checked_add(payload.len())?;
     let udp_length_u16 = u16::try_from(udp_length).ok()?;
@@ -145,9 +153,7 @@ fn build_udp_packet(
             let mut packet = vec![0_u8; 20];
             packet[0] = 0x45;
             packet[2..4].copy_from_slice(&total_length_u16.to_be_bytes());
-            packet[4..6].copy_from_slice(&NEXT_PROBE_ID
-                .load(Ordering::Relaxed)
-                .to_be_bytes()[2..]);
+            packet[4..6].copy_from_slice(&packet_id.to_be_bytes());
             packet[6..8].copy_from_slice(&0x4000_u16.to_be_bytes()); // don't fragment
             packet[8] = 64;
             packet[9] = 17;
@@ -292,7 +298,7 @@ mod tests {
         dns[2..4].copy_from_slice(&0x8180_u16.to_be_bytes());
         dns[6..8].copy_from_slice(&1_u16.to_be_bytes());
         dns.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 1, 1, 1, 1]);
-        let _ = transaction_id;
+        debug_assert_eq!(u16::from_be_bytes([dns[0], dns[1]]), transaction_id);
         dns
     }
 
@@ -306,6 +312,7 @@ mod tests {
             DNS_PORT,
             probe.source_port,
             &response,
+            0,
         )
         .unwrap();
         assert!(probe.matches_response(&packet));

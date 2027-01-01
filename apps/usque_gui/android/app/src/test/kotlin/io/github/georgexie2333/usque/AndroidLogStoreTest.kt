@@ -278,7 +278,9 @@ class AndroidLogStoreTest {
                 handoffPhase = "direct_data_plane_confirmed",
                 handoffElapsedMs = 1_240,
                 handoffTimeoutMs = 10_000,
+                directUdpDatagrams = 8,
                 directQuicPackets = 3,
+                directQuicRejected = 5,
                 helperQuicPackets = 8,
                 probePacketsQueued = 2,
                 directAckBytes = 512,
@@ -313,7 +315,9 @@ class AndroidLogStoreTest {
             assertEquals("direct_data_plane_confirmed", entries[0].getString("handoff_phase"))
             assertEquals(1_240L, entries[0].getLong("handoff_elapsed_ms"))
             assertEquals(10_000L, entries[0].getLong("handoff_timeout_ms"))
+            assertEquals(8L, entries[0].getLong("direct_udp_datagrams"))
             assertEquals(3L, entries[0].getLong("direct_quic_packets"))
+            assertEquals(5L, entries[0].getLong("direct_quic_rejected"))
             assertEquals(8L, entries[0].getLong("helper_quic_packets"))
             assertEquals(2L, entries[0].getLong("probe_packets_queued"))
             assertEquals(512L, entries[0].getLong("direct_ack_bytes"))
@@ -363,7 +367,9 @@ class AndroidLogStoreTest {
                 handoffPhase = "direct_progress",
                 handoffElapsedMs = 2_500,
                 handoffTimeoutMs = 40_000,
+                directUdpDatagrams = 16,
                 directQuicPackets = 8,
+                directQuicRejected = 8,
                 helperQuicPackets = 21,
                 probePacketsQueued = 5,
                 directAckBytes = 1_024,
@@ -384,7 +390,9 @@ class AndroidLogStoreTest {
             val readable = textFile.readText()
             assertTrue(readable.contains("REGION_HANDOFF_PHASE"))
             assertTrue(readable.contains("handoff_phase=direct_progress"))
+            assertTrue(readable.contains("direct_udp_datagrams=16"))
             assertTrue(readable.contains("direct_quic_packets=8"))
+            assertTrue(readable.contains("direct_quic_rejected=8"))
             assertTrue(readable.contains("probe_packets_queued=5"))
             assertTrue(readable.contains("direct_ack_bytes=1024"))
             assertTrue(readable.contains("direct_ack_updates=9"))

@@ -407,7 +407,7 @@ async fn serve_masque(
                             let segment = TcpPacket::new_checked(&wire[tcp..n]).unwrap();
                             let syn = TcpRepr::parse(&segment, &ip.src_addr().into(),
                                 &ip.dst_addr().into(), &Default::default()).unwrap();
-                            assert!(syn.max_seg_size.is_some_and(|mss| m <= 1060));
+                            assert!(syn.max_seg_size.is_some_and(|mss| mss <= 1060));
                         }
                         let port = u16::from_be_bytes([wire[tcp], wire[tcp + 1]]);
                         send.send(SocketAddr::new(client.parse().unwrap(), port)).unwrap();

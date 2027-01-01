@@ -96,7 +96,9 @@ internal class AndroidLogStore internal constructor(
         handoffPhase: String? = null,
         handoffElapsedMs: Long? = null,
         handoffTimeoutMs: Long? = null,
+        directUdpDatagrams: Long? = null,
         directQuicPackets: Long? = null,
+        directQuicRejected: Long? = null,
         helperQuicPackets: Long? = null,
         probePacketsQueued: Long? = null,
         directAckBytes: Long? = null,
@@ -120,7 +122,9 @@ internal class AndroidLogStore internal constructor(
         handoffPhase?.takeIf(ALLOWED_HANDOFF_PHASES::contains)?.let { entry.put("handoff_phase", it) }
         handoffElapsedMs?.takeIf { it >= 0 }?.let { entry.put("handoff_elapsed_ms", it) }
         handoffTimeoutMs?.takeIf { it >= 0 }?.let { entry.put("handoff_timeout_ms", it) }
+        directUdpDatagrams?.takeIf { it >= 0 }?.let { entry.put("direct_udp_datagrams", it) }
         directQuicPackets?.takeIf { it >= 0 }?.let { entry.put("direct_quic_packets", it) }
+        directQuicRejected?.takeIf { it >= 0 }?.let { entry.put("direct_quic_rejected", it) }
         helperQuicPackets?.takeIf { it >= 0 }?.let { entry.put("helper_quic_packets", it) }
         probePacketsQueued?.takeIf { it >= 0 }?.let { entry.put("probe_packets_queued", it) }
         directAckBytes?.takeIf { it >= 0 }?.let { entry.put("direct_ack_bytes", it) }
@@ -451,7 +455,9 @@ internal class AndroidLogStore internal constructor(
                 "handoff_phase",
                 "handoff_elapsed_ms",
                 "handoff_timeout_ms",
+                "direct_udp_datagrams",
                 "direct_quic_packets",
+                "direct_quic_rejected",
                 "helper_quic_packets",
                 "probe_packets_queued",
                 "probe_packets_sent",
@@ -580,7 +586,9 @@ internal class AndroidLogStore internal constructor(
                     "stop_ticket",
                     "handoff_elapsed_ms",
                     "handoff_timeout_ms",
+                    "direct_udp_datagrams",
                     "direct_quic_packets",
+                    "direct_quic_rejected",
                     "helper_quic_packets",
                     "probe_packets_queued",
                     "probe_packets_sent",

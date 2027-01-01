@@ -1901,8 +1901,7 @@ mod tests {
             RegionError::Timeout,
         ] {
             let detail = reason.to_string();
-            let failure = TransportError::ExitRegion(reason)
-                .failure(Some(Transport::Http3), None);
+            let failure = TransportError::ExitRegion(reason).failure(Some(Transport::Http3), None);
             assert_eq!(failure.code, Code::PacketReceiveFailed, "{detail}");
             assert_eq!(failure.stage, Stage::PacketReceive, "{detail}");
             assert!(failure.retryable, "{detail}");

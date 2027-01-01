@@ -297,7 +297,12 @@ class AndroidLogStoreTest {
 
             val snapshot = store.capture().get()
             val safe = AndroidLogStore.fromMap(snapshot.toMap())!!
-            val entries = safe.lines.lineSequence().filter { it.isNotBlank() }.map(::JSONObject).toList()
+            val entries =
+                safe.lines
+                    .lineSequence()
+                    .filter { it.isNotBlank() }
+                    .map(::JSONObject)
+                    .toList()
 
             assertEquals(2, entries.size)
             assertEquals("REGION_HANDOFF_PHASE", entries[0].getString("event"))

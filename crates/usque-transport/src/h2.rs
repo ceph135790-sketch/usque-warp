@@ -1907,7 +1907,8 @@ mod tests {
             assert!(failure.retryable, "{reason:?}");
             assert!(!failure.fallback_allowed, "{reason:?}");
             assert_eq!(failure.transport, Some(Transport::Http3));
-            assert_eq!(failure.sanitized_detail.as_deref(), Some(reason.to_string().as_str()));
+            let detail = reason.to_string();
+            assert_eq!(failure.sanitized_detail.as_deref(), Some(detail.as_str()));
         }
 
         let cleanup = TransportError::ExitRegion(RegionError::Cleanup).failure(None, None);

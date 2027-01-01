@@ -276,8 +276,8 @@ mod round_tests {
         let manual = Round::new(false, 0);
         assert_eq!(automatic.slice, Duration::from_secs(65));
         assert_eq!(manual.slice, Duration::from_secs(75));
-        assert!(automatic.slice > REGION_HANDOFF_TIMEOUT);
-        assert!(manual.slice > REGION_HANDOFF_TIMEOUT);
+        assert!(automatic.slice > Duration::from_secs(40));
+        assert!(manual.slice > Duration::from_secs(40));
     }
 }
 

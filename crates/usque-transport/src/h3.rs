@@ -1231,6 +1231,7 @@ async fn drive_h3_actor(
                     if handoff.deadline.is_some_and(|deadline| now >= deadline) {
                         tracing::error!(
                             direct_quic_packets = handoff.direct_quic_packets,
+                            helper_quic_packets = handoff.helper_quic_packets,
                             probe_packets_sent = handoff.probes_sent,
                             probe_family = handoff.probe.as_ref().map_or("unassigned", |probe| probe.family()),
                             assigned_addresses = control.state.assigned_addresses.len(),
@@ -1255,7 +1256,7 @@ async fn drive_h3_actor(
                             tracing::info!(
                                 probe_family = probe.family(),
                                 probe_bytes = probe.packet().len(),
-                                "Exit Region handoff: created CONNECT-IP DNS validation probe from Cloudflare ADDRESS_ASSIGN"
+                                "Exit Region handoff: created CONNECT-IP DNS validation probe using the session-assigned WARP client address"
                             );
                             handoff.probe = Some(probe);
                             handoff.next_probe_at = Some(now);
@@ -1502,11 +1503,17 @@ async fn drive_h3_actor(
                                             "Exit Region handoff: matching CONNECT-IP data was queued while the current direct QUIC packet was not accepted; not counting it as validation"
                                         );
                                     }
-                                } else if matching_probe_response {
-                                    tracing::debug!(
-                                        receive_path = "helper",
-                                        "Exit Region handoff: DNS response arrived through helper and was discarded; it cannot validate the direct path"
-                                    );
+                                } else {
+                                    if quic_accepted {
+                                        handoff.helper_quic_packets =
+                                            handoff.helper_quic_packets.saturating_add(1);
+                                    }
+                                    if matching_probe_response {
+                                        tracing::debug!(
+                                            helper_quic_packets = handoff.helper_quic_packets,
+                                            "Exit Region handoff: DNS response arrived through helper and was discarded; it cannot validate the direct path"
+                                        );
+                                    }
                                 }
                             }
                             record_inbound_queue_drops(dropped, &mut inbound_queue_drop_count);
@@ -1758,6 +1765,7 @@ struct RegionHandoff {
     probe: Option<crate::exit_region::handoff::Probe>,
     probes_sent: u8,
     direct_quic_packets: u64,
+    helper_quic_packets: u64,
     direct_datagram_confirmed: bool,
     completed: bool,
 }

@@ -693,7 +693,7 @@ async fn connect_h3_application(
     )?;
     let path_sockets = PathSocketSet::with_active(active_path)
         .map_err(|error| TransportError::Http3(error.to_string()))?;
-    let mut direct_warmup = if relay.is_some() {
+    let direct_warmup = if relay.is_some() {
         match DirectQuicWarmup::prepare(endpoint, sni, identity, local_address, family_ceiling) {
             Ok(warmup) => Some(warmup),
             Err(error) => {
@@ -906,10 +906,6 @@ impl DirectQuicWarmup {
 
     fn is_started(&self) -> bool {
         self.deadline.is_some()
-    }
-
-    fn deadline(&self) -> Option<Instant> {
-        self.deadline
     }
 
     fn next_wakeup(&self, now: Instant) -> Option<Instant> {
@@ -1303,24 +1299,23 @@ async fn drive_h3_actor(
                 .as_ref()
                 .is_some_and(RegionHandoff::is_started)
             && direct_warmup.is_none()
+            && let Some(relay) = region_relay.as_ref()
         {
-            if let Some(relay) = region_relay.as_ref() {
-                relay.begin_direct();
-                direct_relay_started = true;
-                if let Some(handoff) = region_handoff.as_ref() {
-                    publish_region_handoff_log(
-                        region_handoff_logger.as_ref(),
-                        handoff,
-                        RegionHandoffLogPhase::DirectStarted,
-                        Instant::now(),
-                    );
-                }
-                tracing::info!(
-                    timeout_ms = REGION_HANDOFF_TIMEOUT.as_millis() as u64,
-                    probe_interval_ms = REGION_HANDOFF_PROBE_INTERVAL.as_millis() as u64,
-                    "Exit Region handoff: direct QUIC rehearsal ended; validating the original WARP session on the protected Direct socket while Helper remains available"
+            relay.begin_direct();
+            direct_relay_started = true;
+            if let Some(handoff) = region_handoff.as_ref() {
+                publish_region_handoff_log(
+                    region_handoff_logger.as_ref(),
+                    handoff,
+                    RegionHandoffLogPhase::DirectStarted,
+                    Instant::now(),
                 );
             }
+            tracing::info!(
+                timeout_ms = REGION_HANDOFF_TIMEOUT.as_millis() as u64,
+                probe_interval_ms = REGION_HANDOFF_PROBE_INTERVAL.as_millis() as u64,
+                "Exit Region handoff: direct QUIC rehearsal ended; validating the original WARP session on the protected Direct socket while Helper remains available"
+            );
         }
         if io_cancel.is_cancelled() {
             return Err(TransportError::TunnelClosed);
@@ -1478,8 +1473,7 @@ async fn drive_h3_actor(
                 // through Direct and a valid main-session QUIC packet arrived
                 // from that same physical ingress.
                 if response_accepted
-                    && let (Some(relay), Some(handoff)) =
-                        (region_relay.as_ref(), region_handoff.as_mut())
+                    && let Some(handoff) = region_handoff.as_mut()
                     && !handoff.is_started()
                 {
                     let started_at = Instant::now();

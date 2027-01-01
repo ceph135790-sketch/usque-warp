@@ -343,7 +343,7 @@ mod tests {
     }
 
     fn dns_response(query: &[u8], transaction_id: u16) -> Vec<u8> {
-        let mut dns = query[query.len() - 0..].to_vec();
+        let mut dns = query.to_vec();
         // Keep the one-question query and set QR + RA + NOERROR.
         dns[2..4].copy_from_slice(&0x8180_u16.to_be_bytes());
         dns[6..8].copy_from_slice(&1_u16.to_be_bytes());

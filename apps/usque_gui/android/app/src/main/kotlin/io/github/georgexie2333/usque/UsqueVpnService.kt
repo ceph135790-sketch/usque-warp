@@ -424,6 +424,44 @@ class UsqueVpnService : VpnService() {
     fun endpointSubscriptionDownloadPhase(): String =
         if (destroyed || runtimeReconfigureInFlight) "" else snapshotState.phase
 
+    /**
+     * Native QUIC transport callback. Persist only bounded phase names and
+     * counters; the native side never forwards endpoint addresses or packets.
+     * Posting to main keeps ServiceLogContext and clear/pause state consistent.
+     */
+    @Keep
+    fun recordNativeRegionHandoff(
+        handoffPhase: String,
+        elapsedMilliseconds: Long,
+        timeoutMilliseconds: Long,
+        directQuicPackets: Long,
+        helperQuicPackets: Long,
+        probePacketsSent: Long,
+    ) {
+        if (handoffPhase !in REGION_HANDOFF_LOG_PHASES) return
+        mainHandler.post {
+            if (destroyed || snapshotState.clearing) return@post
+            recordLog(
+                event =
+                    if (handoffPhase == "failed") {
+                        AndroidLogStore.Event.REGION_HANDOFF_FAILED
+                    } else {
+                        AndroidLogStore.Event.REGION_HANDOFF_PHASE
+                    },
+                phase = snapshotState.phase,
+                mode = activeMode.get(),
+                transport = "h3",
+                errorType = null,
+                handoffPhase = handoffPhase,
+                handoffElapsedMs = elapsedMilliseconds,
+                handoffTimeoutMs = timeoutMilliseconds,
+                directQuicPackets = directQuicPackets,
+                helperQuicPackets = helperQuicPackets,
+                probePacketsSent = probePacketsSent,
+            )
+        }
+    }
+
     private fun refreshDueEndpointSubscriptions() {
         val phase = endpointSubscriptionDownloadPhase()
         if (snapshotState.clearing || phase !in setOf("disconnected", "connected", "degraded")) return
@@ -3491,6 +3529,12 @@ class UsqueVpnService : VpnService() {
         transport: String? = null,
         errorType: String? = snapshotState.errorCode,
         stopTicket: Long? = null,
+        handoffPhase: String? = null,
+        handoffElapsedMs: Long? = null,
+        handoffTimeoutMs: Long? = null,
+        directQuicPackets: Long? = null,
+        helperQuicPackets: Long? = null,
+        probePacketsSent: Long? = null,
         context: ServiceLogContext = currentLogContext(),
     ) {
         if (snapshotState.clearing) return
@@ -3504,6 +3548,12 @@ class UsqueVpnService : VpnService() {
             context.connectionGeneration,
             context.networkGeneration,
             stopTicket,
+            handoffPhase,
+            handoffElapsedMs,
+            handoffTimeoutMs,
+            directQuicPackets,
+            helperQuicPackets,
+            probePacketsSent,
         )
     }
 

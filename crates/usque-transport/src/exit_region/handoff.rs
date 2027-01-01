@@ -43,7 +43,7 @@ impl Probe {
         } else {
             [IpAddr::V4(assigned_ipv4), IpAddr::V6(assigned_ipv6)]
                 .into_iter()
-                .find(usable_source)?
+                .find(|address| usable_source(*address))?
         };
 
         let sequence = NEXT_PROBE_ID.fetch_add(1, Ordering::Relaxed);

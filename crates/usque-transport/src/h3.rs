@@ -1321,16 +1321,13 @@ async fn drive_h3_actor(
                             datagram_queue,
                         )? {
                             true => {
-                                let first_probe = handoff.probes_sent == 0;
                                 handoff.probes_sent = handoff.probes_sent.saturating_add(1);
-                                if first_probe {
-                                    publish_region_handoff_log(
-                                        region_handoff_logger.as_ref(),
-                                        handoff,
-                                        RegionHandoffLogPhase::ProbeSent,
-                                        now,
-                                    );
-                                }
+                                publish_region_handoff_log(
+                                    region_handoff_logger.as_ref(),
+                                    handoff,
+                                    RegionHandoffLogPhase::ProbeSent,
+                                    now,
+                                );
                                 tracing::debug!(
                                     probe_family = probe.family(),
                                     probe_number = handoff.probes_sent,

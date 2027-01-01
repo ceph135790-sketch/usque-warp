@@ -332,6 +332,27 @@ async fn serve_masque(
                         false,
                     )
                     .unwrap();
+                    let assigned = match addr.ip() {
+                        std::net::IpAddr::V4(_) => usque_protocol::IpPrefix {
+                            request_id: 0,
+                            address: "192.0.2.2".parse().unwrap(),
+                            prefix_len: 32,
+                        },
+                        std::net::IpAddr::V6(_) => usque_protocol::IpPrefix {
+                            request_id: 0,
+                            address: "2001:db8::2".parse().unwrap(),
+                            prefix_len: 128,
+                        },
+                    };
+                    let assignment = usque_protocol::ConnectIpCapsule::AddressAssign(
+                        usque_protocol::AddressAssign {
+                            addresses: vec![assigned],
+                        },
+                    )
+                    .encode()
+                    .unwrap();
+                    http.send_body(&mut conn, stream, assignment.as_ref(), false)
+                        .unwrap();
                 }
             }
         }
@@ -379,7 +400,16 @@ async fn serve_masque(
                         let port = u16::from_be_bytes([wire[tcp], wire[tcp + 1]]);
                         send.send(SocketAddr::new(client.parse().unwrap(), port)).unwrap();
                     }
-                    assert!(pipe.tx.send_owned_checked(bytes::Bytes::copy_from_slice(&wire[2..n])).await);
+                    let inner_packet = &wire[2..n];
+                    if let Some(response) =
+                        crate::exit_region::handoff::test_dns_response(inner_packet)
+                    {
+                        let mut datagram = vec![0, 0];
+                        datagram.extend_from_slice(&response);
+                        conn.dgram_send(&datagram).unwrap();
+                        continue;
+                    }
+                    assert!(pipe.tx.send_owned_checked(bytes::Bytes::copy_from_slice(inner_packet)).await);
                 }
             }
         }

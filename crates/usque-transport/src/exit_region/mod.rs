@@ -245,7 +245,11 @@ impl Round {
             } else {
                 2
             },
-            slice: Duration::from_secs(if automatic { 40 } else { 60 }),
+            // The Exit Region H3 startup now reserves up to 40 seconds
+            // after CONNECT-IP for Direct-path evidence and a 30-second
+            // stability window. Keep setup/CONNECT-IP time outside that
+            // validation budget; this only affects Exit Region attempts.
+            slice: Duration::from_secs(if automatic { 65 } else { 75 }),
         }
     }
 
@@ -259,6 +263,21 @@ impl Round {
         }
         self.remaining -= 1;
         Ok(Some(self.expires.min(now + self.slice)))
+    }
+}
+
+#[cfg(test)]
+mod round_tests {
+    use super::*;
+
+    #[test]
+    fn exit_region_attempt_budget_covers_h3_direct_stability_validation() {
+        let automatic = Round::new(true, 0);
+        let manual = Round::new(false, 0);
+        assert_eq!(automatic.slice, Duration::from_secs(65));
+        assert_eq!(manual.slice, Duration::from_secs(75));
+        assert!(automatic.slice > REGION_HANDOFF_TIMEOUT);
+        assert!(manual.slice > REGION_HANDOFF_TIMEOUT);
     }
 }
 

@@ -2281,7 +2281,7 @@ fn queue_region_handoff_probe(
     encode_pool: &DatagramEncodePool,
     profile_inner_mtu: usize,
     datagram_entries: &mut VecDeque<QueueEntry>,
-    datagram_queue: &QueueMetrics,
+    datagram_queue: &Arc<QueueMetrics>,
 ) -> Result<bool, TransportError> {
     validate_ip_packet(probe.packet())?;
     if connection.is_dgram_send_queue_full() {

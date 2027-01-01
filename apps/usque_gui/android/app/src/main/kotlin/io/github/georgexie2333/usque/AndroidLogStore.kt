@@ -99,6 +99,10 @@ internal class AndroidLogStore internal constructor(
         directQuicPackets: Long? = null,
         helperQuicPackets: Long? = null,
         probePacketsSent: Long? = null,
+        directAckBytes: Long? = null,
+        directAckUpdates: Long? = null,
+        directPtoCount: Long? = null,
+        directProbeResponses: Long? = null,
     ) {
         val entry =
             JSONObject()
@@ -119,6 +123,10 @@ internal class AndroidLogStore internal constructor(
         directQuicPackets?.takeIf { it >= 0 }?.let { entry.put("direct_quic_packets", it) }
         helperQuicPackets?.takeIf { it >= 0 }?.let { entry.put("helper_quic_packets", it) }
         probePacketsSent?.takeIf { it >= 0 }?.let { entry.put("probe_packets_sent", it) }
+        directAckBytes?.takeIf { it >= 0 }?.let { entry.put("direct_ack_bytes", it) }
+        directAckUpdates?.takeIf { it >= 0 }?.let { entry.put("direct_ack_updates", it) }
+        directPtoCount?.takeIf { it >= 0 }?.let { entry.put("direct_pto_count", it) }
+        directProbeResponses?.takeIf { it >= 0 }?.let { entry.put("direct_probe_responses", it) }
         val line = (entry.toString() + "\n").toByteArray(Charsets.UTF_8)
         if (line.size > MAX_EVENT_BYTES) {
             synchronized(lock) { dropped++ }
@@ -420,6 +428,8 @@ internal class AndroidLogStore internal constructor(
                 "probe_sent",
                 "direct_quic_accepted",
                 "direct_data_plane_confirmed",
+                "direct_progress",
+                "direct_stable",
                 "helper_closed",
                 "failed",
             )
@@ -444,6 +454,10 @@ internal class AndroidLogStore internal constructor(
                 "direct_quic_packets",
                 "helper_quic_packets",
                 "probe_packets_sent",
+                "direct_ack_bytes",
+                "direct_ack_updates",
+                "direct_pto_count",
+                "direct_probe_responses",
             )
 
         private fun directory(context: Context): File = File(context.applicationContext.noBackupFilesDir, "logs")
@@ -567,6 +581,10 @@ internal class AndroidLogStore internal constructor(
                     "direct_quic_packets",
                     "helper_quic_packets",
                     "probe_packets_sent",
+                    "direct_ack_bytes",
+                    "direct_ack_updates",
+                    "direct_pto_count",
+                    "direct_probe_responses",
                 )) {
                     if (source.has(key) &&
                         ((source.opt(key) as? Number)?.toLong()?.takeIf { it >= 0 }) == null

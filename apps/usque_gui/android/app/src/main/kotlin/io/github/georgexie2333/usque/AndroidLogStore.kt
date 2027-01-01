@@ -41,6 +41,8 @@ internal class AndroidLogStore internal constructor(
         NATIVE_STOP_REQUESTED,
         NATIVE_STOP_COMPLETED,
         NATIVE_STOP_UNCONFIRMED,
+        REGION_HANDOFF_PHASE,
+        REGION_HANDOFF_FAILED,
     }
 
     data class Snapshot(
@@ -89,6 +91,12 @@ internal class AndroidLogStore internal constructor(
         connectionGeneration: Long? = null,
         networkGeneration: Long? = null,
         stopTicket: Long? = null,
+        handoffPhase: String? = null,
+        handoffElapsedMs: Long? = null,
+        handoffTimeoutMs: Long? = null,
+        directQuicPackets: Long? = null,
+        helperQuicPackets: Long? = null,
+        probePacketsSent: Long? = null,
     ) {
         val entry =
             JSONObject()
@@ -103,6 +111,12 @@ internal class AndroidLogStore internal constructor(
         connectionGeneration?.takeIf { it >= 0 }?.let { entry.put("connection_generation", it) }
         networkGeneration?.takeIf { it >= 0 }?.let { entry.put("network_generation", it) }
         stopTicket?.takeIf { it >= 0 }?.let { entry.put("stop_ticket", it) }
+        handoffPhase?.takeIf(ALLOWED_HANDOFF_PHASES::contains)?.let { entry.put("handoff_phase", it) }
+        handoffElapsedMs?.takeIf { it >= 0 }?.let { entry.put("handoff_elapsed_ms", it) }
+        handoffTimeoutMs?.takeIf { it >= 0 }?.let { entry.put("handoff_timeout_ms", it) }
+        directQuicPackets?.takeIf { it >= 0 }?.let { entry.put("direct_quic_packets", it) }
+        helperQuicPackets?.takeIf { it >= 0 }?.let { entry.put("helper_quic_packets", it) }
+        probePacketsSent?.takeIf { it >= 0 }?.let { entry.put("probe_packets_sent", it) }
         val line = (entry.toString() + "\n").toByteArray(Charsets.UTF_8)
         if (line.size > MAX_EVENT_BYTES) {
             synchronized(lock) { dropped++ }
@@ -325,7 +339,19 @@ internal class AndroidLogStore internal constructor(
             )
         private val ALLOWED_MODES = setOf("vpn", "socks5", "httpProxy")
         private val ALLOWED_TRANSPORTS = setOf("h3", "h2", "HTTP/3", "HTTP/2")
-        private val WARNING_EVENTS = setOf(Event.CONNECTION_FAILED, Event.NATIVE_STOP_UNCONFIRMED)
+        private val ALLOWED_HANDOFF_PHASES =
+            setOf(
+                "connect_ip_accepted",
+                "direct_started",
+                "probe_created",
+                "probe_sent",
+                "direct_quic_accepted",
+                "direct_data_plane_confirmed",
+                "helper_closed",
+                "failed",
+            )
+        private val WARNING_EVENTS =
+            setOf(Event.CONNECTION_FAILED, Event.NATIVE_STOP_UNCONFIRMED, Event.REGION_HANDOFF_FAILED)
         private val EVENT_NAMES = Event.entries.map(Event::name).toSet()
         private val INSTANCE_ID = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
         private val OPTIONAL_KEYS =
@@ -339,6 +365,12 @@ internal class AndroidLogStore internal constructor(
                 "connection_generation",
                 "network_generation",
                 "stop_ticket",
+                "handoff_phase",
+                "handoff_elapsed_ms",
+                "handoff_timeout_ms",
+                "direct_quic_packets",
+                "helper_quic_packets",
+                "probe_packets_sent",
             )
 
         private fun directory(context: Context): File = File(context.applicationContext.noBackupFilesDir, "logs")
@@ -435,12 +467,31 @@ internal class AndroidLogStore internal constructor(
                 ) {
                     return false
                 }
-                for (key in listOf("connection_generation", "network_generation", "stop_ticket")) {
+                for (key in listOf(
+                    "connection_generation",
+                    "network_generation",
+                    "stop_ticket",
+                    "handoff_elapsed_ms",
+                    "handoff_timeout_ms",
+                    "direct_quic_packets",
+                    "helper_quic_packets",
+                    "probe_packets_sent",
+                )) {
                     if (source.has(key) &&
                         ((source.opt(key) as? Number)?.toLong()?.takeIf { it >= 0 }) == null
                     ) {
                         return false
                     }
+                }
+                if (source.has("handoff_phase") &&
+                    (source.opt("handoff_phase") as? String)?.let(ALLOWED_HANDOFF_PHASES::contains) != true
+                ) {
+                    return false
+                }
+                if (source.has("handoff_phase") &&
+                    source.optString("event") !in setOf(Event.REGION_HANDOFF_PHASE.name, Event.REGION_HANDOFF_FAILED.name)
+                ) {
+                    return false
                 }
                 true
             }.getOrDefault(false)

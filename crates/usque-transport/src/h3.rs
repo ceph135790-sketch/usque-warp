@@ -1235,16 +1235,28 @@ async fn drive_h3_actor(
                     }
 
                     if handoff.probe.is_none()
-                        && let Some(probe) =
-                            crate::exit_region::handoff::Probe::new(&control.state)
+                        && handoff.next_probe_at.is_some_and(|deadline| now >= deadline)
                     {
-                        tracing::info!(
-                            probe_family = probe.family(),
-                            probe_bytes = probe.packet().len(),
-                            "Exit Region handoff: created CONNECT-IP DNS validation probe from Cloudflare ADDRESS_ASSIGN"
-                        );
-                        handoff.probe = Some(probe);
-                        handoff.next_probe_at = Some(now);
+                        if let Some(probe) =
+                            crate::exit_region::handoff::Probe::new(&control.state)
+                        {
+                            tracing::info!(
+                                probe_family = probe.family(),
+                                probe_bytes = probe.packet().len(),
+                                "Exit Region handoff: created CONNECT-IP DNS validation probe from Cloudflare ADDRESS_ASSIGN"
+                            );
+                            handoff.probe = Some(probe);
+                            handoff.next_probe_at = Some(now);
+                        } else {
+                            tracing::debug!(
+                                assignments_advertised = control.state.assignments_advertised,
+                                assigned_addresses = control.state.assigned_addresses.len(),
+                                "Exit Region handoff: waiting for a usable Cloudflare ADDRESS_ASSIGN before probing Direct"
+                            );
+                            // Do not busy-loop if CONNECT-IP has not sent its
+                            // address capsule yet.
+                            handoff.next_probe_at = Some(now + REGION_HANDOFF_PROBE_INTERVAL);
+                        }
                     }
 
                     if let (Some(probe), Some(stream_id)) =

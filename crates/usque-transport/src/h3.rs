@@ -1534,7 +1534,10 @@ async fn drive_h3_actor(
 
                                 if receive_path == UdpReceivePath::Direct {
                                     if quic_accepted {
-                                        if handoff.direct_quic_packets == 0 {
+                                        let first_direct_packet = handoff.direct_quic_packets == 0;
+                                        handoff.direct_quic_packets =
+                                            handoff.direct_quic_packets.saturating_add(1);
+                                        if first_direct_packet {
                                             tracing::info!(
                                                 "Exit Region handoff: first valid main-session QUIC packet accepted from the direct UDP socket"
                                             );
@@ -1545,8 +1548,6 @@ async fn drive_h3_actor(
                                                 Instant::now(),
                                             );
                                         }
-                                        handoff.direct_quic_packets =
-                                            handoff.direct_quic_packets.saturating_add(1);
                                         if matching_probe_response {
                                             handoff.direct_datagram_confirmed = true;
                                             publish_region_handoff_log(

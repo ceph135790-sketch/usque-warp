@@ -276,6 +276,42 @@ fn checksum_ipv6_udp(source: Ipv6Addr, destination: Ipv6Addr, udp: &[u8]) -> u16
     }
 }
 
+/// Test-only DNS responder used by the in-process CONNECT-IP peer. It
+/// creates a standards-shaped answer for the handoff query without opening
+/// an external DNS socket.
+#[cfg(test)]
+pub(crate) fn test_dns_response(packet: &[u8]) -> Option<Vec<u8>> {
+    let (source, destination, source_port, destination_port, query) =
+        parse_udp_packet(packet)?;
+    if destination_port != DNS_PORT || query.len() < 12 {
+        return None;
+    }
+    let flags = u16::from_be_bytes([query[2], query[3]]);
+    let questions = u16::from_be_bytes([query[4], query[5]]);
+    if flags & 0x8000 != 0 || questions != 1 {
+        return None;
+    }
+    let mut response = query.to_vec();
+    response[2..4].copy_from_slice(&0x8180_u16.to_be_bytes());
+    response[6..8].copy_from_slice(&1_u16.to_be_bytes());
+    response.extend_from_slice(&[
+        0xc0, 0x0c, // compression pointer to the question name
+        0, 1,       // A
+        0, 1,       // IN
+        0, 0, 0, 60, // TTL
+        0, 4,       // RDLENGTH
+        1, 1, 1, 1, // Cloudflare DNS address
+    ]);
+    build_udp_packet(
+        destination,
+        source,
+        destination_port,
+        source_port,
+        &response,
+        0,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

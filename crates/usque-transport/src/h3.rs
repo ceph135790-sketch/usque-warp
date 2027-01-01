@@ -54,8 +54,7 @@ use crate::socket::{
 };
 use crate::telemetry::{ConnectionAttemptTelemetry, ConnectionEventType};
 use crate::udp_io::{
-    SendDatagram, UDP_ACTOR_DRAIN_LIMIT, UdpReceivePath, UdpReceivePool,
-    is_message_too_long,
+    SendDatagram, UDP_ACTOR_DRAIN_LIMIT, UdpReceivePath, UdpReceivePool, is_message_too_long,
 };
 
 // Keep cancellation bounded without giving a continuously ready receive path
@@ -1021,9 +1020,7 @@ async fn drive_h3_actor(
     let mut peer_settings_recorded = false;
     let mut ready = false;
     let mut control = ConnectIpControlPlane::new(control_tx);
-    let mut region_handoff = region_relay
-        .as_ref()
-        .map(|_| RegionHandoff::default());
+    let mut region_handoff = region_relay.as_ref().map(|_| RegionHandoff::default());
     let mut pending_batch: Option<OutgoingBatch> = None;
     let mut wire_datagrams = VecDeque::with_capacity(MAX_PENDING_WIRE_DATAGRAMS);
     let mut datagram_entries = VecDeque::with_capacity(DATAGRAM_SEND_QUEUE_CAPACITY);
@@ -1262,7 +1259,10 @@ async fn drive_h3_actor(
                             direct_quic_packets = handoff.direct_quic_packets,
                             helper_quic_packets = handoff.helper_quic_packets,
                             probe_packets_sent = handoff.probes_sent,
-                            probe_family = handoff.probe.as_ref().map_or("unassigned", |probe| probe.family()),
+                            probe_family = handoff
+                                .probe
+                                .as_ref()
+                                .map_or("unassigned", |probe| probe.family()),
                             assigned_addresses = control.state.assigned_addresses.len(),
                             assignments_advertised = control.state.assignments_advertised,
                             "Exit Region handoff failed: direct CONNECT-IP data-plane validation timed out; helper was not closed"
@@ -1273,14 +1273,15 @@ async fn drive_h3_actor(
                     }
 
                     if handoff.probe.is_none()
-                        && handoff.next_probe_at.is_some_and(|deadline| now >= deadline)
+                        && handoff
+                            .next_probe_at
+                            .is_some_and(|deadline| now >= deadline)
                     {
-                        if let Some(probe) =
-                            crate::exit_region::handoff::Probe::new(
-                                &control.state,
-                                assigned_ipv4,
-                                assigned_ipv6,
-                            )
+                        if let Some(probe) = crate::exit_region::handoff::Probe::new(
+                            &control.state,
+                            assigned_ipv4,
+                            assigned_ipv6,
+                        )
                         {
                             tracing::info!(
                                 probe_family = probe.family(),
@@ -1484,7 +1485,9 @@ async fn drive_h3_actor(
             .is_some_and(|datagram| datagram.bytes.len() <= send_quantum);
         let migration_wakeup = migration.next_wakeup();
         let preparing_migration = migration.is_preparing();
-        let region_handoff_active = region_handoff.as_ref().is_some_and(RegionHandoff::is_active);
+        let region_handoff_active = region_handoff
+            .as_ref()
+            .is_some_and(RegionHandoff::is_active);
         let region_handoff_wakeup = region_handoff
             .as_ref()
             .and_then(RegionHandoff::next_wakeup)
@@ -1879,7 +1882,10 @@ impl RegionHandoff {
             return None;
         }
         let deadline = self.deadline?;
-        Some(self.next_probe_at.map_or(deadline, |probe| probe.min(deadline)))
+        Some(
+            self.next_probe_at
+                .map_or(deadline, |probe| probe.min(deadline)),
+        )
     }
 }
 
@@ -2592,7 +2598,8 @@ fn receive_and_drain_quic_datagram(
         ready_stream_id,
         incoming_tx,
         incoming_batch,
-    )?.0)
+    )?
+    .0)
 }
 
 fn receive_and_drain_quic_datagram_observed(
@@ -2603,12 +2610,8 @@ fn receive_and_drain_quic_datagram_observed(
     incoming_tx: &mpsc::Sender<PacketBatch>,
     incoming_batch: &mut PacketBatch,
 ) -> Result<(usize, bool), TransportError> {
-    let (dropped, accepted) = receive_quic_datagram_observed(
-        connection,
-        datagram,
-        info.from,
-        info.to,
-    )?;
+    let (dropped, accepted) =
+        receive_quic_datagram_observed(connection, datagram, info.from, info.to)?;
     // One wire packet may carry many HTTP DATAGRAMs. Drain between wire packets,
     // not just between UDP batches, without enlarging any receive budget.
     if let Some(stream_id) = ready_stream_id {

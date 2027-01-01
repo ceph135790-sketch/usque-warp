@@ -1127,7 +1127,7 @@ async fn run_h3_actor(
     initial_path: PmtuPathKey,
     l4: Option<crate::l4::L4Actor>,
     region_relay: Option<Arc<crate::exit_region::Relay>>,
-    mut direct_warmup: Option<DirectQuicWarmup>,
+    direct_warmup: Option<DirectQuicWarmup>,
     direct_warmup_cid: Option<[u8; CONNECTION_ID_LENGTH]>,
     assigned_ipv4: Ipv4Addr,
     assigned_ipv6: Ipv6Addr,
@@ -1515,7 +1515,8 @@ async fn drive_h3_actor(
                     }
                 }
 
-                if let Some(handoff) = region_handoff.as_mut().filter(|state| state.is_active()) {
+                if direct_relay_started
+                    && let Some(handoff) = region_handoff.as_mut().filter(|state| state.is_active()) {
                     let now = Instant::now();
                     if handoff.deadline.is_some_and(|deadline| now >= deadline)
                         && !handoff.is_stable(now)

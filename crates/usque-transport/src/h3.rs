@@ -1,7 +1,5 @@
 #[cfg(test)]
 use crate::socket::DirectProtocol;
-#[cfg(test)]
-use std::net::Ipv4Addr;
 mod liveness;
 mod send_progress;
 use send_progress::{

@@ -3395,7 +3395,7 @@ impl SocketProtector for AndroidSocketProtector {
                 environment.call_method(
                     &self.service,
                     jni_str!("recordNativeRegionHandoff"),
-                    jni_sig!("(Ljava/lang/String;JJJJJ)V"),
+                    jni_sig!("(Ljava/lang/String;JJJJJJJJJ)V"),
                     &[
                         JValue::Object(&phase),
                         JValue::Long(number(record.elapsed_ms)),
@@ -3403,6 +3403,10 @@ impl SocketProtector for AndroidSocketProtector {
                         JValue::Long(number(record.direct_quic_packets)),
                         JValue::Long(number(record.helper_quic_packets)),
                         JValue::Long(number(record.probe_packets_sent)),
+                        JValue::Long(number(record.direct_ack_bytes)),
+                        JValue::Long(number(record.direct_ack_updates)),
+                        JValue::Long(number(record.direct_pto_count)),
+                        JValue::Long(number(record.direct_probe_responses)),
                     ],
                 )?;
                 Ok(())

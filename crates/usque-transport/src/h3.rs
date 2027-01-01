@@ -96,7 +96,7 @@ const CAPSULE_PROTOCOL_HEADER: &[u8] = b"capsule-protocol";
 const CAPSULE_PROTOCOL_VALUE: &[u8] = b"?1";
 const CONNECTION_ID_LENGTH: usize = 20;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
-const REGION_HANDOFF_TIMEOUT: Duration = Duration::from_secs(6);
+const REGION_HANDOFF_TIMEOUT: Duration = Duration::from_secs(10);
 const REGION_HANDOFF_PROBE_INTERVAL: Duration = Duration::from_millis(450);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
 const MAX_IDLE_TIMEOUT_MS: u64 = 90_000;
@@ -1469,19 +1469,25 @@ async fn drive_h3_actor(
                                     _ => false,
                                 };
 
-                                if receive_path == UdpReceivePath::Direct && quic_accepted {
-                                    if handoff.direct_quic_packets == 0 {
-                                        tracing::info!(
-                                            "Exit Region handoff: first valid main-session QUIC packet accepted from the direct UDP socket"
-                                        );
-                                    }
-                                    handoff.direct_quic_packets =
-                                        handoff.direct_quic_packets.saturating_add(1);
-                                    if matching_probe_response {
-                                        handoff.direct_datagram_confirmed = true;
-                                        tracing::info!(
-                                            probe_family = handoff.probe.as_ref().map_or("unknown", |probe| probe.family()),
-                                            "Exit Region handoff: matching CONNECT-IP DNS response received through the direct UDP socket"
+                                if receive_path == UdpReceivePath::Direct {
+                                    if quic_accepted {
+                                        if handoff.direct_quic_packets == 0 {
+                                            tracing::info!(
+                                                "Exit Region handoff: first valid main-session QUIC packet accepted from the direct UDP socket"
+                                            );
+                                        }
+                                        handoff.direct_quic_packets =
+                                            handoff.direct_quic_packets.saturating_add(1);
+                                        if matching_probe_response {
+                                            handoff.direct_datagram_confirmed = true;
+                                            tracing::info!(
+                                                probe_family = handoff.probe.as_ref().map_or("unknown", |probe| probe.family()),
+                                                "Exit Region handoff: matching CONNECT-IP DNS response received through the direct UDP socket"
+                                            );
+                                        }
+                                    } else if matching_probe_response {
+                                        tracing::debug!(
+                                            "Exit Region handoff: matching CONNECT-IP data was queued while the current direct QUIC packet was not accepted; not counting it as validation"
                                         );
                                     }
                                 } else if matching_probe_response {

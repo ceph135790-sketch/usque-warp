@@ -1281,8 +1281,7 @@ async fn drive_h3_actor(
                             &control.state,
                             assigned_ipv4,
                             assigned_ipv6,
-                        )
-                        {
+                        ) {
                             tracing::info!(
                                 probe_family = probe.family(),
                                 probe_bytes = probe.packet().len(),
@@ -1310,7 +1309,9 @@ async fn drive_h3_actor(
 
                     if let (Some(probe), Some(stream_id)) =
                         (handoff.probe.as_ref(), request_stream_id)
-                        && handoff.next_probe_at.is_some_and(|deadline| now >= deadline)
+                        && handoff
+                            .next_probe_at
+                            .is_some_and(|deadline| now >= deadline)
                     {
                         match queue_region_handoff_probe(
                             &mut connection,

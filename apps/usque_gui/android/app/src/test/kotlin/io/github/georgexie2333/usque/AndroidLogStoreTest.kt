@@ -366,7 +366,7 @@ class AndroidLogStoreTest {
                 transport = "h3",
                 handoffPhase = "direct_progress",
                 handoffElapsedMs = 2_500,
-                handoffTimeoutMs = 40_000,
+                handoffTimeoutMs = 45_000,
                 directUdpDatagrams = 16,
                 directQuicPackets = 8,
                 directQuicRejected = 8,

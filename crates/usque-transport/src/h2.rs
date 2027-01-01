@@ -1713,7 +1713,21 @@ impl TransportError {
         }
 
         let (code, stage) = match self {
-            Self::ExitRegion(_) => (Code::ConfigurationInvalid, Stage::TunnelStartup),
+            Self::ExitRegion(reason) => match reason {
+                crate::exit_region::RegionError::DirectoryUnavailable
+                | crate::exit_region::RegionError::HelperUnavailable
+                | crate::exit_region::RegionError::Timeout => {
+                    (Code::PacketReceiveFailed, Stage::PacketReceive)
+                }
+                crate::exit_region::RegionError::Cleanup => {
+                    (Code::PlatformRecoveryPending, Stage::PlatformRecovery)
+                }
+                crate::exit_region::RegionError::MissingHelper
+                | crate::exit_region::RegionError::NoNodes
+                | crate::exit_region::RegionError::WrongCountry => {
+                    (Code::ConfigurationInvalid, Stage::TunnelStartup)
+                }
+            },
             Self::VpnGate(reason) => {
                 use usque_core::vpngate::GateFailure;
                 if let GateFailure::Proton(failure) = reason {
@@ -1875,6 +1889,37 @@ mod tests {
     use crate::socket::{DirectEgressLease, SocketHandle};
     use std::sync::atomic::{AtomicU64, AtomicUsize};
     use usque_core::MasqueKeyPair;
+
+    #[test]
+    fn exit_region_transport_failures_are_not_misreported_as_invalid_configuration() {
+        use crate::exit_region::RegionError;
+        use usque_core::{TransportFailureCode as Code, TransportStage as Stage};
+
+        for reason in [
+            RegionError::DirectoryUnavailable,
+            RegionError::HelperUnavailable,
+            RegionError::Timeout,
+        ] {
+            let failure = TransportError::ExitRegion(reason)
+                .failure(Some(Transport::Http3), None);
+            assert_eq!(failure.code, Code::PacketReceiveFailed, "{reason:?}");
+            assert_eq!(failure.stage, Stage::PacketReceive, "{reason:?}");
+            assert!(failure.retryable, "{reason:?}");
+            assert!(!failure.fallback_allowed, "{reason:?}");
+            assert_eq!(failure.transport, Some(Transport::Http3));
+            assert_eq!(failure.sanitized_detail.as_deref(), Some(reason.to_string().as_str()));
+        }
+
+        let cleanup = TransportError::ExitRegion(RegionError::Cleanup).failure(None, None);
+        assert_eq!(cleanup.code, Code::PlatformRecoveryPending);
+        assert_eq!(cleanup.stage, Stage::PlatformRecovery);
+        assert!(!cleanup.retryable && !cleanup.fallback_allowed);
+
+        let invalid = TransportError::ExitRegion(RegionError::MissingHelper).failure(None, None);
+        assert_eq!(invalid.code, Code::ConfigurationInvalid);
+        assert_eq!(invalid.stage, Stage::TunnelStartup);
+        assert!(!invalid.retryable);
+    }
 
     #[test]
     fn pending_chain_cleanup_is_terminal_and_does_not_blame_the_profile() {

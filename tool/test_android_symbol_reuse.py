@@ -18,7 +18,7 @@ BASH = (
 )
 WORKFLOWS = {
     "build.yml": {
-        "step": "Build Redmi 2 ARM64 Release APK only",
+        "step": "Build Redmi 2 ARM64 CI validation APK only",
         "snapshots": ("arm64-v8a",),
         "symbols": {"arm64-v8a": {"app.android-arm64.symbols"}},
         "fail_call": 1,

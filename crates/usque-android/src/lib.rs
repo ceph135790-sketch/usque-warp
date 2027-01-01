@@ -3402,7 +3402,7 @@ impl SocketProtector for AndroidSocketProtector {
                         JValue::Long(number(record.timeout_ms)),
                         JValue::Long(number(record.direct_quic_packets)),
                         JValue::Long(number(record.helper_quic_packets)),
-                        JValue::Long(number(record.probe_packets_sent)),
+                        JValue::Long(number(record.probe_packets_queued)),
                         JValue::Long(number(record.direct_ack_bytes)),
                         JValue::Long(number(record.direct_ack_updates)),
                         JValue::Long(number(record.direct_pto_count)),

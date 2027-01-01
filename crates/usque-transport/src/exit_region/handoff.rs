@@ -7,8 +7,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use usque_protocol::PeerNetworkState;
 
 const DNS_SERVER_V4: Ipv4Addr = Ipv4Addr::new(1, 1, 1, 1);
-const DNS_SERVER_V6: Ipv6Addr =
-    Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111);
+const DNS_SERVER_V6: Ipv6Addr = Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111);
 const DNS_PORT: u16 = 53;
 
 static NEXT_PROBE_ID: AtomicU32 = AtomicU32::new(1);
@@ -47,11 +46,13 @@ impl Probe {
         };
 
         let sequence = NEXT_PROBE_ID.fetch_add(1, Ordering::Relaxed);
-        let transaction_id = (sequence as u16)
-            .wrapping_add((std::time::SystemTime::now()
+        let transaction_id = (sequence as u16).wrapping_add(
+            (std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
-                .subsec_nanos() >> 8) as u16);
+                .subsec_nanos()
+                >> 8) as u16,
+        );
         let source_port = 49_152 + (transaction_id % 16_384);
         let destination = if source.is_ipv4() {
             IpAddr::V4(DNS_SERVER_V4)
@@ -82,7 +83,11 @@ impl Probe {
     }
 
     pub(crate) fn family(&self) -> &'static str {
-        if self.source.is_ipv4() { "ipv4" } else { "ipv6" }
+        if self.source.is_ipv4() {
+            "ipv4"
+        } else {
+            "ipv6"
+        }
     }
 
     /// Accept only a DNS response with the matching network tuple and
@@ -133,9 +138,7 @@ fn dns_query(transaction_id: u16) -> Vec<u8> {
     dns.extend_from_slice(&1_u16.to_be_bytes()); // one question
     dns.extend_from_slice(&[0; 6]); // answer, authority and additional counts
     dns.extend_from_slice(&[
-        10, b'c', b'l', b'o', b'u', b'd', b'f', b'l', b'a', b'r', b'e',
-        3, b'c', b'o', b'm',
-        0,
+        10, b'c', b'l', b'o', b'u', b'd', b'f', b'l', b'a', b'r', b'e', 3, b'c', b'o', b'm', 0,
     ]);
     dns.extend_from_slice(&1_u16.to_be_bytes()); // A
     dns.extend_from_slice(&1_u16.to_be_bytes()); // IN
@@ -195,9 +198,7 @@ fn build_udp_packet(
     }
 }
 
-fn parse_udp_packet(
-    packet: &[u8],
-) -> Option<(IpAddr, IpAddr, u16, u16, &[u8])> {
+fn parse_udp_packet(packet: &[u8]) -> Option<(IpAddr, IpAddr, u16, u16, &[u8])> {
     match packet.first()? >> 4 {
         4 => {
             if packet.len() < 28 || packet[9] != 17 {
@@ -212,9 +213,12 @@ fn parse_udp_packet(
             {
                 return None;
             }
-            let source = IpAddr::V4(Ipv4Addr::new(packet[12], packet[13], packet[14], packet[15]));
-            let destination =
-                IpAddr::V4(Ipv4Addr::new(packet[16], packet[17], packet[18], packet[19]));
+            let source = IpAddr::V4(Ipv4Addr::new(
+                packet[12], packet[13], packet[14], packet[15],
+            ));
+            let destination = IpAddr::V4(Ipv4Addr::new(
+                packet[16], packet[17], packet[18], packet[19],
+            ));
             parse_udp_payload(packet, header_length, total_length, source, destination)
         }
         6 => {
@@ -250,8 +254,7 @@ fn parse_udp_payload<'a>(
         return None;
     }
     let source_port = u16::from_be_bytes([*packet.get(offset)?, *packet.get(offset + 1)?]);
-    let destination_port =
-        u16::from_be_bytes([*packet.get(offset + 2)?, *packet.get(offset + 3)?]);
+    let destination_port = u16::from_be_bytes([*packet.get(offset + 2)?, *packet.get(offset + 3)?]);
     Some((
         source,
         destination,
@@ -294,8 +297,7 @@ fn checksum_ipv6_udp(source: Ipv6Addr, destination: Ipv6Addr, udp: &[u8]) -> u16
 /// an external DNS socket.
 #[cfg(test)]
 pub(crate) fn test_dns_response(packet: &[u8]) -> Option<Vec<u8>> {
-    let (source, destination, source_port, destination_port, query) =
-        parse_udp_packet(packet)?;
+    let (source, destination, source_port, destination_port, query) = parse_udp_packet(packet)?;
     if destination_port != DNS_PORT || query.len() < 12 {
         return None;
     }
@@ -309,10 +311,10 @@ pub(crate) fn test_dns_response(packet: &[u8]) -> Option<Vec<u8>> {
     response[6..8].copy_from_slice(&1_u16.to_be_bytes());
     response.extend_from_slice(&[
         0xc0, 0x0c, // compression pointer to the question name
-        0, 1,       // A
-        0, 1,       // IN
+        0, 1, // A
+        0, 1, // IN
         0, 0, 0, 60, // TTL
-        0, 4,       // RDLENGTH
+        0, 4, // RDLENGTH
         1, 1, 1, 1, // Cloudflare DNS address
     ]);
     build_udp_packet(
@@ -411,8 +413,14 @@ mod tests {
         assert!(probe.matches_response(&packet));
         let udp = &probe.packet[40..];
         let mut pseudo = Vec::new();
-        pseudo.extend_from_slice(&match probe.source { IpAddr::V6(ip) => ip.octets(), _ => unreachable!() });
-        pseudo.extend_from_slice(&match probe.destination { IpAddr::V6(ip) => ip.octets(), _ => unreachable!() });
+        pseudo.extend_from_slice(&match probe.source {
+            IpAddr::V6(ip) => ip.octets(),
+            _ => unreachable!(),
+        });
+        pseudo.extend_from_slice(&match probe.destination {
+            IpAddr::V6(ip) => ip.octets(),
+            _ => unreachable!(),
+        });
         pseudo.extend_from_slice(&(udp.len() as u32).to_be_bytes());
         pseudo.extend_from_slice(&[0, 0, 0, 17]);
         pseudo.extend_from_slice(udp);
@@ -421,24 +429,30 @@ mod tests {
 
     #[test]
     fn missing_or_non_unicast_assignments_do_not_create_a_probe() {
-        assert!(Probe::new(
-            &PeerNetworkState::default(),
-            Ipv4Addr::UNSPECIFIED,
-            Ipv6Addr::UNSPECIFIED,
-        )
-        .is_none());
-        assert!(Probe::new(
-            &state(IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
-            Ipv4Addr::LOCALHOST,
-            Ipv6Addr::LOCALHOST,
-        )
-        .is_none());
-        assert!(Probe::new(
-            &state(IpAddr::V6(Ipv6Addr::LOCALHOST)),
-            Ipv4Addr::LOCALHOST,
-            Ipv6Addr::LOCALHOST,
-        )
-        .is_none());
+        assert!(
+            Probe::new(
+                &PeerNetworkState::default(),
+                Ipv4Addr::UNSPECIFIED,
+                Ipv6Addr::UNSPECIFIED,
+            )
+            .is_none()
+        );
+        assert!(
+            Probe::new(
+                &state(IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
+                Ipv4Addr::LOCALHOST,
+                Ipv6Addr::LOCALHOST,
+            )
+            .is_none()
+        );
+        assert!(
+            Probe::new(
+                &state(IpAddr::V6(Ipv6Addr::LOCALHOST)),
+                Ipv4Addr::LOCALHOST,
+                Ipv6Addr::LOCALHOST,
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -455,11 +469,13 @@ mod tests {
             assignments_advertised: true,
             ..Default::default()
         };
-        assert!(Probe::new(
-            &explicit_empty,
-            "172.16.0.2".parse().unwrap(),
-            "2606:4700:110:8::2".parse().unwrap(),
-        )
-        .is_none());
+        assert!(
+            Probe::new(
+                &explicit_empty,
+                "172.16.0.2".parse().unwrap(),
+                "2606:4700:110:8::2".parse().unwrap(),
+            )
+            .is_none()
+        );
     }
 }

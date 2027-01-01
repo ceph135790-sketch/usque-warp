@@ -26,12 +26,25 @@ pub(crate) struct Probe {
 }
 
 impl Probe {
-    pub(crate) fn new(state: &PeerNetworkState) -> Option<Self> {
-        let source = state
-            .assigned_addresses
-            .iter()
-            .map(|prefix| prefix.address)
-            .find(|address| usable_source(*address))?;
+    pub(crate) fn new(
+        state: &PeerNetworkState,
+        assigned_ipv4: Ipv4Addr,
+        assigned_ipv6: Ipv6Addr,
+    ) -> Option<Self> {
+        // ADDRESS_ASSIGN is authoritative when the peer has advertised it,
+        // including an explicitly empty assignment. Otherwise use the
+        // authenticated addresses retained in MasqueTlsIdentity.
+        let source = if state.assignments_advertised {
+            state
+                .assigned_addresses
+                .iter()
+                .map(|prefix| prefix.address)
+                .find(|address| usable_source(*address))?
+        } else {
+            [IpAddr::V4(assigned_ipv4), IpAddr::V6(assigned_ipv6)]
+                .into_iter()
+                .find(usable_source)?
+        };
 
         let sequence = NEXT_PROBE_ID.fetch_add(1, Ordering::Relaxed);
         let transaction_id = (sequence as u16)
@@ -340,7 +353,12 @@ mod tests {
 
     #[test]
     fn ipv4_probe_requires_the_matching_dns_reply_and_tuple() {
-        let probe = Probe::new(&state(IpAddr::V4("172.16.0.2".parse().unwrap()))).unwrap();
+        let probe = Probe::new(
+            &state(IpAddr::V4("172.16.0.2".parse().unwrap())),
+            Ipv4Addr::LOCALHOST,
+            Ipv6Addr::LOCALHOST,
+        )
+        .unwrap();
         let response = dns_response(&dns_query(probe.transaction_id), probe.transaction_id);
         let packet = build_udp_packet(
             probe.destination,
@@ -372,7 +390,12 @@ mod tests {
 
     #[test]
     fn ipv6_probe_has_a_valid_udp_checksum_and_matches_reply() {
-        let probe = Probe::new(&state(IpAddr::V6("2606:4700:110:8::2".parse().unwrap()))).unwrap();
+        let probe = Probe::new(
+            &state(IpAddr::V6("2606:4700:110:8::2".parse().unwrap())),
+            Ipv4Addr::LOCALHOST,
+            Ipv6Addr::LOCALHOST,
+        )
+        .unwrap();
         assert_eq!(probe.family(), "ipv6");
         let response = dns_response(&dns_query(probe.transaction_id), probe.transaction_id);
         let packet = build_udp_packet(
@@ -397,8 +420,45 @@ mod tests {
 
     #[test]
     fn missing_or_non_unicast_assignments_do_not_create_a_probe() {
-        assert!(Probe::new(&PeerNetworkState::default()).is_none());
-        assert!(Probe::new(&state(IpAddr::V4(Ipv4Addr::UNSPECIFIED))).is_none());
-        assert!(Probe::new(&state(IpAddr::V6(Ipv6Addr::LOCALHOST))).is_none());
+        assert!(Probe::new(
+            &PeerNetworkState::default(),
+            Ipv4Addr::UNSPECIFIED,
+            Ipv6Addr::UNSPECIFIED,
+        )
+        .is_none());
+        assert!(Probe::new(
+            &state(IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
+            Ipv4Addr::LOCALHOST,
+            Ipv6Addr::LOCALHOST,
+        )
+        .is_none());
+        assert!(Probe::new(
+            &state(IpAddr::V6(Ipv6Addr::LOCALHOST)),
+            Ipv4Addr::LOCALHOST,
+            Ipv6Addr::LOCALHOST,
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn identity_addresses_are_used_only_when_no_address_assign_was_advertised() {
+        let fallback = Probe::new(
+            &PeerNetworkState::default(),
+            "172.16.0.2".parse().unwrap(),
+            "2606:4700:110:8::2".parse().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(fallback.source, IpAddr::V4("172.16.0.2".parse().unwrap()));
+
+        let explicit_empty = PeerNetworkState {
+            assignments_advertised: true,
+            ..Default::default()
+        };
+        assert!(Probe::new(
+            &explicit_empty,
+            "172.16.0.2".parse().unwrap(),
+            "2606:4700:110:8::2".parse().unwrap(),
+        )
+        .is_none());
     }
 }

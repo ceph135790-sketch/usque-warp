@@ -201,6 +201,12 @@ impl Relay {
         self.direct_started.is_cancelled()
     }
 
+    /// Await the one-way transition that wakes readers which were already
+    /// blocked on helper ingress when the main QUIC session goes Direct.
+    pub(crate) async fn wait_for_direct_start(&self) {
+        self.direct_started.cancelled().await;
+    }
+
     /// Start transmitting the existing QUIC connection through the already
     /// protected physical socket. Do not close the helper: its receive side
     /// remains available while the direct path is being validated.

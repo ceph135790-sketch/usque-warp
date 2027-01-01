@@ -1231,7 +1231,11 @@ async fn drive_h3_actor(
                     && !handoff.is_started()
                 {
                     let started_at = Instant::now();
-                    handoff.start(started_at);
+                    let pto_baseline = connection
+                        .path_stats()
+                        .find(|path| path.active)
+                        .map_or(0, |path| path.total_pto_count);
+                    handoff.start(started_at, pto_baseline);
                     publish_region_handoff_log(
                         region_handoff_logger.as_ref(),
                         handoff,
@@ -1621,9 +1625,18 @@ async fn drive_h3_actor(
                                             handoff.helper_quic_packets.saturating_add(1);
                                     }
                                     if matching_probe_response {
+                                        // The shared CONNECT-IP session may deliver this
+                                        // response through the helper ingress even after
+                                        // Direct has started. It cannot count as Direct
+                                        // evidence, but it has consumed the current probe;
+                                        // issue a fresh transaction rather than waiting
+                                        // forever for a response that was already drained.
+                                        handoff.probe = None;
+                                        handoff.next_probe_at =
+                                            Some(Instant::now() + REGION_HANDOFF_PROBE_INTERVAL);
                                         tracing::debug!(
                                             helper_quic_packets = handoff.helper_quic_packets,
-                                            "Exit Region handoff: DNS response arrived through helper and was discarded; it cannot validate the direct path"
+                                            "Exit Region handoff: matched DNS response arrived through helper; discarded and scheduling a fresh Direct probe"
                                         );
                                     }
                                 }
@@ -1924,6 +1937,7 @@ struct RegionHandoff {
     direct_ack_updates: u64,
     direct_pto_count: Option<u64>,
     last_direct_ack_at: Option<Instant>,
+    pto_baseline: u64,
     stability_started_at: Option<Instant>,
     last_stability_sample_at: Option<Instant>,
     stability_samples: u32,
@@ -1932,13 +1946,14 @@ struct RegionHandoff {
 }
 
 impl RegionHandoff {
-    fn start(&mut self, now: Instant) {
+    fn start(&mut self, now: Instant, pto_baseline: u64) {
         if self.started_at.is_some() {
             return;
         }
         self.started_at = Some(now);
         self.deadline = Some(now + REGION_HANDOFF_TIMEOUT);
         self.next_probe_at = Some(now);
+        self.pto_baseline = pto_baseline;
     }
 
     fn is_started(&self) -> bool {
@@ -1972,13 +1987,16 @@ impl RegionHandoff {
     }
 
     fn observe_direct_path(&mut self, pto_count: u64, now: Instant) {
-        let pto_increased = self.direct_pto_count.is_some_and(|previous| pto_count > previous);
-        self.direct_pto_count = Some(pto_count);
-        if pto_increased || pto_count > 2 {
+        // PTOs counted before relay.begin_direct() belong to the bootstrap
+        // helper and must not poison the Direct stability budget.
+        let direct_pto_count = pto_count.saturating_sub(self.pto_baseline);
+        let pto_increased = self.direct_pto_count.is_some_and(|previous| direct_pto_count > previous);
+        self.direct_pto_count = Some(direct_pto_count);
+        if pto_increased || direct_pto_count > 2 {
             self.reset_stability();
         }
         if !self.has_minimum_direct_evidence()
-            || pto_count > 2
+            || direct_pto_count > 2
             || !self.last_direct_ack_at.is_some_and(|last| {
                 now.saturating_duration_since(last) <= REGION_HANDOFF_ACK_FRESHNESS
             })
@@ -1994,12 +2012,7 @@ impl RegionHandoff {
                     self.stability_samples = self.stability_samples.saturating_add(1);
                     self.last_stability_sample_at = Some(now);
                 }
-                if now.saturating_duration_since(started) >= REGION_HANDOFF_STABILITY_WINDOW
-                    && self.stability_samples >= REGION_HANDOFF_MIN_STABILITY_SAMPLES
-                {
-                    // Stable state is derived by is_stable(); no latch can outlive
-                    // later ACK loss or a path PTO increase.
-                }
+
             }
             None => {
                 self.stability_started_at = Some(now);

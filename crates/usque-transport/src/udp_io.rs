@@ -80,11 +80,19 @@ pub struct SendDatagram<'a> {
     pub due_at: Instant,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UdpReceivePath {
+    Direct,
+    Helper,
+}
+
 pub struct ReceivedDatagram {
     pub buffer: PooledUdpBuffer,
     pub length: usize,
     pub source: SocketAddr,
     pub destination: SocketAddr,
+    /// Identifies the ingress used by the Exit Region helper-to-direct handoff.
+    pub path: UdpReceivePath,
 }
 
 struct UdpBufferPool {
@@ -307,6 +315,7 @@ impl std::fmt::Debug for SendDatagram<'_> {
             .field("payload_length", &self.payload.len())
             .field("source_family", &address_family(self.source))
             .field("destination_family", &address_family(self.destination))
+            .field("path", &self.path)
             .finish_non_exhaustive()
     }
 }
@@ -454,32 +463,56 @@ impl UdpBatchIo {
         }
     }
 
+    async fn push_helper_datagram(
+        &self,
+        output: &mut RecvBatch,
+        data: Bytes,
+        relay: &crate::exit_region::Relay,
+        cancel: &CancellationToken,
+    ) -> io::Result<usize> {
+        if data.is_empty() || data.len() > UDP_RECEIVE_SLOT_SIZE {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let mut buffer = loop {
+            if let Some(buffer) = output.acquire_buffer(&self.quality) {
+                break buffer;
+            }
+            self.pool.wait_for_capacity(cancel).await?;
+        };
+        buffer.as_mut_slice(data.len()).copy_from_slice(&data);
+        output.push(ReceivedDatagram {
+            buffer,
+            length: data.len(),
+            source: relay.peer,
+            destination: self.local_address,
+            path: UdpReceivePath::Helper,
+        });
+        Ok(1)
+    }
+
     pub async fn recv_batch(
         &self,
         output: &mut RecvBatch,
         cancel: &CancellationToken,
     ) -> io::Result<usize> {
         output.clear();
-        if let Some(relay) = &self.relay
-            && let Some(data) = relay.receive(cancel).await?
-        {
-            if data.is_empty() || data.len() > UDP_RECEIVE_SLOT_SIZE {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-            let mut buffer = loop {
-                if let Some(buffer) = output.acquire_buffer(&self.quality) {
-                    break buffer;
+        if let Some(relay) = &self.relay {
+            if relay.direct_started() && !relay.switched() {
+                // Both ingress paths stay live during handoff. A helper packet
+                // is tagged separately so it can never validate the direct path.
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return Err(cancelled_error()),
+                    data = relay.receive(cancel) => {
+                        if let Some(data) = data? {
+                            return self.push_helper_datagram(output, data, relay, cancel).await;
+                        }
+                    }
+                    ready = self.socket.readable() => ready?,
                 }
-                self.pool.wait_for_capacity(cancel).await?;
-            };
-            buffer.as_mut_slice(data.len()).copy_from_slice(&data);
-            output.push(ReceivedDatagram {
-                buffer,
-                length: data.len(),
-                source: relay.peer,
-                destination: self.local_address,
-            });
-            return Ok(1);
+            } else if let Some(data) = relay.receive(cancel).await? {
+                return self.push_helper_datagram(output, data, relay, cancel).await;
+            }
         }
         loop {
             tokio::select! {

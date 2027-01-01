@@ -1276,7 +1276,7 @@ async fn drive_h3_actor(
                             direct_ack_updates = handoff.direct_ack_updates,
                             direct_pto_count = handoff.direct_pto_count.unwrap_or_default(),
                             helper_quic_packets = handoff.helper_quic_packets,
-                            probe_packets_queued = handoff.probes_sent,
+                            probe_packets_queued = handoff.probes_queued,
                             probe_family = handoff
                                 .probe
                                 .as_ref()
@@ -1339,16 +1339,16 @@ async fn drive_h3_actor(
                             datagram_queue,
                         )? {
                             true => {
-                                handoff.probes_sent = handoff.probes_sent.saturating_add(1);
+                                handoff.probes_queued = handoff.probes_queued.saturating_add(1);
                                 publish_region_handoff_log(
                                     region_handoff_logger.as_ref(),
                                     handoff,
-                                    RegionHandoffLogPhase::ProbeSent,
+                                    RegionHandoffLogPhase::ProbeQueued,
                                     now,
                                 );
                                 tracing::debug!(
                                     probe_family = probe.family(),
-                                    probe_number = handoff.probes_sent,
+                                    probe_number = handoff.probes_queued,
                                     "Exit Region handoff: queued DNS probe on the direct QUIC path"
                                 );
                             }
@@ -1391,7 +1391,7 @@ async fn drive_h3_actor(
                             stable_ms = handoff.stability_started_at.map_or(0, |started| {
                                 now.saturating_duration_since(started).as_millis() as u64
                             }),
-                            probe_packets_queued = handoff.probes_sent,
+                            probe_packets_queued = handoff.probes_queued,
                             "Exit Region handoff: Direct path passed the sustained ACK/PTO stability window; helper closed"
                         );
                     }
@@ -1927,7 +1927,7 @@ fn publish_region_handoff_log(
         direct_quic_packets: handoff.direct_quic_packets,
         direct_quic_rejected: handoff.direct_quic_rejected,
         helper_quic_packets: handoff.helper_quic_packets,
-        probe_packets_queued: u64::from(handoff.probes_sent),
+        probe_packets_queued: u64::from(handoff.probes_queued),
         direct_ack_bytes: handoff.direct_ack_bytes,
         direct_ack_updates: handoff.direct_ack_updates,
         direct_pto_count: handoff.direct_pto_count.unwrap_or_default(),
@@ -1941,7 +1941,7 @@ struct RegionHandoff {
     deadline: Option<Instant>,
     next_probe_at: Option<Instant>,
     probe: Option<crate::exit_region::handoff::Probe>,
-    probes_sent: u8,
+    probes_queued: u8,
     direct_udp_datagrams: u64,
     direct_quic_packets: u64,
     direct_quic_rejected: u64,

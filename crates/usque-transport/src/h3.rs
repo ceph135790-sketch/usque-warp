@@ -1268,7 +1268,9 @@ async fn drive_h3_actor(
                             now,
                         );
                         tracing::error!(
+                            direct_udp_datagrams = handoff.direct_udp_datagrams,
                             direct_quic_packets = handoff.direct_quic_packets,
+                            direct_quic_rejected = handoff.direct_quic_rejected,
                             direct_probe_responses = handoff.direct_probe_responses,
                             direct_ack_bytes = handoff.direct_ack_bytes,
                             direct_ack_updates = handoff.direct_ack_updates,
@@ -1379,7 +1381,9 @@ async fn drive_h3_actor(
                             Instant::now(),
                         );
                         tracing::info!(
+                            direct_udp_datagrams = handoff.direct_udp_datagrams,
                             direct_quic_packets = handoff.direct_quic_packets,
+                            direct_quic_rejected = handoff.direct_quic_rejected,
                             direct_probe_responses = handoff.direct_probe_responses,
                             direct_ack_bytes = handoff.direct_ack_bytes,
                             direct_ack_updates = handoff.direct_ack_updates,
@@ -1571,6 +1575,8 @@ async fn drive_h3_actor(
                                 };
 
                                 if receive_path == UdpReceivePath::Direct {
+                                    handoff.direct_udp_datagrams =
+                                        handoff.direct_udp_datagrams.saturating_add(1);
                                     if quic_accepted {
                                         let first_direct_packet = handoff.direct_quic_packets == 0;
                                         handoff.direct_quic_packets =
@@ -1614,10 +1620,14 @@ async fn drive_h3_actor(
                                                 "Exit Region handoff: unique CONNECT-IP DNS response received through Direct"
                                             );
                                         }
-                                    } else if matching_probe_response {
-                                        tracing::debug!(
-                                            "Exit Region handoff: matching CONNECT-IP data was queued while the current direct QUIC packet was not accepted; not counting it as validation"
-                                        );
+                                    } else {
+                                        handoff.direct_quic_rejected =
+                                            handoff.direct_quic_rejected.saturating_add(1);
+                                        if matching_probe_response {
+                                            tracing::debug!(
+                                                "Exit Region handoff: matching CONNECT-IP data was queued while the current direct QUIC packet was not accepted; not counting it as validation"
+                                            );
+                                        }
                                     }
                                 } else {
                                     if quic_accepted {
@@ -1913,7 +1923,9 @@ fn publish_region_handoff_log(
         phase,
         elapsed_ms,
         timeout_ms: REGION_HANDOFF_TIMEOUT.as_millis() as u64,
+        direct_udp_datagrams: handoff.direct_udp_datagrams,
         direct_quic_packets: handoff.direct_quic_packets,
+        direct_quic_rejected: handoff.direct_quic_rejected,
         helper_quic_packets: handoff.helper_quic_packets,
         probe_packets_queued: u64::from(handoff.probes_sent),
         direct_ack_bytes: handoff.direct_ack_bytes,
@@ -1930,7 +1942,9 @@ struct RegionHandoff {
     next_probe_at: Option<Instant>,
     probe: Option<crate::exit_region::handoff::Probe>,
     probes_sent: u8,
+    direct_udp_datagrams: u64,
     direct_quic_packets: u64,
+    direct_quic_rejected: u64,
     helper_quic_packets: u64,
     direct_probe_responses: u64,
     direct_ack_bytes: u64,

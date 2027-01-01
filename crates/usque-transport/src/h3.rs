@@ -51,7 +51,8 @@ use crate::pmtu::{
 };
 use crate::queue_metrics::{QueueEntry, QueueKind, QueueMetrics};
 use crate::socket::{
-    DirectEgressLease, SocketPrepareError, SocketProtector, noop_socket_protector,
+    DirectEgressLease, RegionHandoffLogPhase, RegionHandoffLogRecord, SocketPrepareError,
+    SocketProtector, noop_socket_protector,
 };
 use crate::telemetry::{ConnectionAttemptTelemetry, ConnectionEventType};
 use crate::udp_io::{
@@ -1044,6 +1045,7 @@ async fn drive_h3_actor(
         && migration_platform_supported
         && protector.supports_masque_udp_rebind()
         && !protector.requires_owned_sockets();
+    let region_handoff_logger = Arc::clone(&protector);
     let mut migration = MigrationActor::new(
         protector,
         quality.clone(),
@@ -1225,8 +1227,21 @@ async fn drive_h3_actor(
                         (region_relay.as_ref(), region_handoff.as_mut())
                     && !handoff.is_started()
                 {
+                    let started_at = Instant::now();
+                    handoff.start(started_at);
+                    publish_region_handoff_log(
+                        region_handoff_logger.as_ref(),
+                        handoff,
+                        RegionHandoffLogPhase::ConnectIpAccepted,
+                        started_at,
+                    );
                     relay.begin_direct();
-                    handoff.start(Instant::now());
+                    publish_region_handoff_log(
+                        region_handoff_logger.as_ref(),
+                        handoff,
+                        RegionHandoffLogPhase::DirectStarted,
+                        started_at,
+                    );
                     tracing::info!(
                         timeout_ms = REGION_HANDOFF_TIMEOUT.as_millis() as u64,
                         probe_interval_ms = REGION_HANDOFF_PROBE_INTERVAL.as_millis() as u64,
@@ -1237,6 +1252,12 @@ async fn drive_h3_actor(
                 if let Some(handoff) = region_handoff.as_mut().filter(|state| state.is_active()) {
                     let now = Instant::now();
                     if handoff.deadline.is_some_and(|deadline| now >= deadline) {
+                        publish_region_handoff_log(
+                            region_handoff_logger.as_ref(),
+                            handoff,
+                            RegionHandoffLogPhase::Failed,
+                            now,
+                        );
                         tracing::error!(
                             direct_quic_packets = handoff.direct_quic_packets,
                             helper_quic_packets = handoff.helper_quic_packets,
@@ -1267,6 +1288,12 @@ async fn drive_h3_actor(
                                 "Exit Region handoff: created CONNECT-IP DNS validation probe using the session-assigned WARP client address"
                             );
                             handoff.probe = Some(probe);
+                            publish_region_handoff_log(
+                                region_handoff_logger.as_ref(),
+                                handoff,
+                                RegionHandoffLogPhase::ProbeCreated,
+                                now,
+                            );
                             handoff.next_probe_at = Some(now);
                         } else {
                             tracing::debug!(
@@ -1294,7 +1321,16 @@ async fn drive_h3_actor(
                             datagram_queue,
                         )? {
                             true => {
+                                let first_probe = handoff.probes_sent == 0;
                                 handoff.probes_sent = handoff.probes_sent.saturating_add(1);
+                                if first_probe {
+                                    publish_region_handoff_log(
+                                        region_handoff_logger.as_ref(),
+                                        handoff,
+                                        RegionHandoffLogPhase::ProbeSent,
+                                        now,
+                                    );
+                                }
                                 tracing::debug!(
                                     probe_family = probe.family(),
                                     probe_number = handoff.probes_sent,
@@ -1317,6 +1353,12 @@ async fn drive_h3_actor(
                             .expect("an active region handoff retains its helper");
                         relay.switch_to_local(&io_cancel).await?;
                         handoff.completed = true;
+                        publish_region_handoff_log(
+                            region_handoff_logger.as_ref(),
+                            handoff,
+                            RegionHandoffLogPhase::HelperClosed,
+                            Instant::now(),
+                        );
                         tracing::info!(
                             direct_quic_packets = handoff.direct_quic_packets,
                             probe_packets_sent = handoff.probes_sent,
@@ -1496,11 +1538,23 @@ async fn drive_h3_actor(
                                             tracing::info!(
                                                 "Exit Region handoff: first valid main-session QUIC packet accepted from the direct UDP socket"
                                             );
+                                            publish_region_handoff_log(
+                                                region_handoff_logger.as_ref(),
+                                                handoff,
+                                                RegionHandoffLogPhase::DirectQuicAccepted,
+                                                Instant::now(),
+                                            );
                                         }
                                         handoff.direct_quic_packets =
                                             handoff.direct_quic_packets.saturating_add(1);
                                         if matching_probe_response {
                                             handoff.direct_datagram_confirmed = true;
+                                            publish_region_handoff_log(
+                                                region_handoff_logger.as_ref(),
+                                                handoff,
+                                                RegionHandoffLogPhase::DirectDataPlaneConfirmed,
+                                                Instant::now(),
+                                            );
                                             tracing::info!(
                                                 probe_family = handoff.probe.as_ref().map_or("unknown", |probe| probe.family()),
                                                 "Exit Region handoff: matching CONNECT-IP DNS response received through the direct UDP socket"
@@ -1763,6 +1817,27 @@ fn connect_headers() -> Vec<quiche::h3::Header> {
         quiche::h3::Header::new(b"user-agent", b""),
         quiche::h3::Header::new(CAPSULE_PROTOCOL_HEADER, CAPSULE_PROTOCOL_VALUE),
     ]
+}
+
+fn publish_region_handoff_log(
+    logger: &dyn SocketProtector,
+    handoff: &RegionHandoff,
+    phase: RegionHandoffLogPhase,
+    now: Instant,
+) {
+    let elapsed_ms = handoff.started_at.map_or(0, |started| {
+        now.saturating_duration_since(started)
+            .as_millis()
+            .min(u64::MAX as u128) as u64
+    });
+    logger.record_region_handoff(RegionHandoffLogRecord {
+        phase,
+        elapsed_ms,
+        timeout_ms: REGION_HANDOFF_TIMEOUT.as_millis() as u64,
+        direct_quic_packets: handoff.direct_quic_packets,
+        helper_quic_packets: handoff.helper_quic_packets,
+        probe_packets_sent: u64::from(handoff.probes_sent),
+    });
 }
 
 #[derive(Default)]

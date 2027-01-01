@@ -280,7 +280,7 @@ class AndroidLogStoreTest {
                 handoffTimeoutMs = 10_000,
                 directQuicPackets = 3,
                 helperQuicPackets = 8,
-                probePacketsSent = 2,
+                probePacketsQueued = 2,
             )
             store.record(
                 AndroidLogStore.Event.REGION_HANDOFF_FAILED,
@@ -292,7 +292,7 @@ class AndroidLogStoreTest {
                 handoffTimeoutMs = 10_000,
                 directQuicPackets = 0,
                 helperQuicPackets = 14,
-                probePacketsSent = 22,
+                probePacketsQueued = 22,
             )
 
             val snapshot = store.capture().get()
@@ -311,7 +311,7 @@ class AndroidLogStoreTest {
             assertEquals(10_000L, entries[0].getLong("handoff_timeout_ms"))
             assertEquals(3L, entries[0].getLong("direct_quic_packets"))
             assertEquals(8L, entries[0].getLong("helper_quic_packets"))
-            assertEquals(2L, entries[0].getLong("probe_packets_sent"))
+            assertEquals(2L, entries[0].getLong("probe_packets_queued"))
             assertEquals("REGION_HANDOFF_FAILED", entries[1].getString("event"))
             assertEquals("WARN", entries[1].getString("level"))
             assertEquals("failed", entries[1].getString("handoff_phase"))
@@ -362,7 +362,7 @@ class AndroidLogStoreTest {
             val textFile = textDirectory.resolve("connection-detail.txt")
             val readable = textFile.readText()
             assertTrue(readable.contains("REGION_HANDOFF_PHASE"))
-            assertTrue(readable.contains("handoff_phase=helper_pinned"))
+            assertTrue(readable.contains("handoff_phase=direct_data_plane_confirmed"))
             assertTrue(readable.contains("CONNECTION_FAILED"))
             assertTrue(readable.contains("error_code=ANDROID_RUNTIME_FAILED"))
             assertFalse(readable.contains("private-token"))

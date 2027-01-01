@@ -21,6 +21,7 @@ from verify_android_apk import (
 )
 
 MANIFEST = """E: manifest (line=1)
+  A: package="io.github.georgexie2333.usque"
   A: android:versionCode(0x0101021b)=(type 0x10)0x6592
   E: application (line=2)
     A: android:extractNativeLibs(0x010104ea)=(type 0x12)0xffffffff
@@ -185,6 +186,22 @@ class ApkPackagingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify_elf(elf("x86_64"), "arm64-v8a")
 
+    def test_application_id_is_checked_at_manifest_root(self) -> None:
+        original = "io.github.georgexie2333.usque"
+        clone = "io.github.georgexie2333.usque.redmi2clone"
+        verify_manifest(MANIFEST, 26002, original)
+        duplicate = MANIFEST.replace(
+            f'  A: package="{original}"\n',
+            f'  A: package="{original}"\n  A: package="{original}"\n',
+        )
+        missing = MANIFEST.replace(f'  A: package="{original}"\n', "")
+        for invalid, expected in ((MANIFEST, clone), (missing, original), (duplicate, original)):
+            with self.subTest(expected=expected), self.assertRaisesRegex(ValueError, "package="):
+                verify_manifest(invalid, 26002, expected)
+        for invalid in ("", "io.github", "io..github.app", "9io.github.app"):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "valid Android"):
+                verify_manifest(MANIFEST, 26002, invalid)
+
     def test_extract_native_libs_is_required_on_application(self) -> None:
         verify_manifest(MANIFEST, 26002)
         actual_aapt2 = MANIFEST.replace(
@@ -240,12 +257,29 @@ class ApkPackagingTests(unittest.TestCase):
         zipalign.touch()
         output = subprocess.CompletedProcess([], 0, stdout=MANIFEST)
         with patch("verify_android_apk.subprocess.run", return_value=output) as run:
-            verify(self.apk, {"arm64-v8a"}, aapt2, zipalign, 26002)
+            verify(
+                self.apk,
+                {"arm64-v8a"},
+                aapt2,
+                zipalign,
+                26002,
+                "io.github.georgexie2333.usque",
+            )
             self.assertEqual(run.call_args_list[0].args[0][1:3], ["dump", "xmltree"])
             self.assertEqual(run.call_args_list[1].args[0][1:5], ["-c", "-P", "16", "4"])
         with patch("verify_android_apk.subprocess.run", return_value=output) as run:
             with self.assertRaisesRegex(ValueError, "versionCode"):
                 verify(self.apk, {"arm64-v8a"}, aapt2, zipalign, 2026)
+            run.reset_mock()
+            with self.assertRaisesRegex(ValueError, "package="):
+                verify(
+                    self.apk,
+                    {"arm64-v8a"},
+                    aapt2,
+                    zipalign,
+                    26002,
+                    "io.github.georgexie2333.usque.redmi2clone",
+                )
             self.assertEqual(run.call_count, 1)
         with patch(
             "verify_android_apk.subprocess.run",
@@ -264,6 +298,12 @@ class ApkPackagingTests(unittest.TestCase):
             self.assertIn(
                 '--version-code "$((base_version_code * 1000 + abi_codes[$name]))"', source
             )
+        build_source = (workflows / "build.yml").read_text(encoding="utf-8")
+        self.assertIn(
+            "USQUE_ANDROID_APPLICATION_ID: io.github.georgexie2333.usque.redmi2clone",
+            build_source,
+        )
+        self.assertIn('--application-id "$USQUE_ANDROID_APPLICATION_ID"', build_source)
 
 
 if __name__ == "__main__":

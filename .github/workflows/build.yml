@@ -514,6 +514,7 @@ jobs:
         working-directory: apps/usque_gui
         env:
           USQUE_ANDROID_ABI: arm64-v8a
+          USQUE_ANDROID_APPLICATION_ID: io.github.georgexie2333.usque.redmi2clone
           USQUE_ANDROID_KEYSTORE: ${{ runner.temp }}/usque-build-only.jks
           USQUE_ANDROID_STORE_PASSWORD: usque-build-only-password
           USQUE_ANDROID_KEY_ALIAS: usque-build-only
@@ -531,6 +532,8 @@ jobs:
           cp -- "$symbol_root"/build/*.symbols "$symbol_root/arm64-v8a/"
 
       - name: Verify Redmi 2 ARM64 APK and release hygiene
+        env:
+          USQUE_ANDROID_APPLICATION_ID: io.github.georgexie2333.usque.redmi2clone
         run: |
           set -euo pipefail
           android_sdk="$ANDROID_SDK_ROOT"
@@ -555,6 +558,7 @@ jobs:
             python tool/verify_android_apk.py --apk "$apk" \
               --abis "${package_abis[@]}" \
               --version-code "$((base_version_code * 1000 + abi_codes[$name]))" \
+              --application-id "$USQUE_ANDROID_APPLICATION_ID" \
               --aapt2 "$android_sdk/build-tools/36.0.0/aapt2" \
               --zipalign "$android_sdk/build-tools/36.0.0/zipalign"
             entries="$RUNNER_TEMP/$name.entries"
@@ -621,7 +625,7 @@ jobs:
       - name: Publish Redmi 2 ARM64 Stage 1 APK
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: usque-redmi2-stage1-arm64-v8a
+          name: usque-redmi2-clone-stage1-arm64-v8a
           path: apps/usque_gui/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
           if-no-files-found: error
           retention-days: 14

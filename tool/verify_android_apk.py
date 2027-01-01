@@ -134,12 +134,19 @@ def verify_zip(apk: Path, expected_abis: set[str]) -> None:
         verify_no_dependency_info(apk, package.start_dir)
 
 
-def verify_manifest(text: str, expected_version_code: int) -> None:
-    """Require the application attribute, not a similarly named child attribute."""
+def verify_manifest(
+    text: str, expected_version_code: int, expected_application_id: str | None = None
+) -> None:
+    """Require the root package ID and app attributes, not similarly named child attributes."""
     if not 1 <= expected_version_code <= 2**31 - 1:
         raise ValueError("Expected APK versionCode must be a positive 32-bit integer")
+    if expected_application_id is not None and not re.fullmatch(
+        r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+", expected_application_id
+    ):
+        raise ValueError("Expected APK application ID is not a valid Android package name")
     manifest_indent: int | None = None
     manifests = 0
+    package_ids: list[str] = []
     version_codes: list[int] = []
     application_indent: int | None = None
     values: list[str] = []
@@ -158,6 +165,9 @@ def verify_manifest(text: str, expected_version_code: int) -> None:
                 application_indent = indent
                 applications += 1
         if manifest_indent is not None and indent == manifest_indent + 2:
+            package = re.fullmatch(r'\s*A: package="([^"]+)"(?:\s+\(Raw: .*\))?\s*', line)
+            if package:
+                package_ids.append(package[1])
             attribute = re.fullmatch(
                 r"\s*A: (?:android|http://schemas\.android\.com/apk/res/android):"
                 r"versionCode(?:\(0x[0-9a-fA-F]+\))?=(.*)",
@@ -184,10 +194,19 @@ def verify_manifest(text: str, expected_version_code: int) -> None:
         raise ValueError("Release application must set extractNativeLibs=true exactly once")
     if manifests != 1 or version_codes != [expected_version_code]:
         raise ValueError(f"APK manifest must set versionCode={expected_version_code} exactly once")
+    if expected_application_id is not None and package_ids != [expected_application_id]:
+        raise ValueError(
+            f"APK manifest must set package={expected_application_id} exactly once"
+        )
 
 
 def verify(
-    apk: Path, expected_abis: set[str], aapt2: Path, zipalign: Path, expected_version_code: int
+    apk: Path,
+    expected_abis: set[str],
+    aapt2: Path,
+    zipalign: Path,
+    expected_version_code: int,
+    expected_application_id: str | None = None,
 ) -> None:
     verify_zip(apk, expected_abis)
     # Explicit pinned SDK tool paths and argument arrays; no shell or package execution.
@@ -206,7 +225,7 @@ def verify(
         encoding="utf-8",
         timeout=120,
     )
-    verify_manifest(manifest.stdout, expected_version_code)
+    verify_manifest(manifest.stdout, expected_version_code, expected_application_id)
     subprocess.run(  # noqa: S603 - pinned zipalign only inspects the APK (-c).
         [str(zipalign.resolve(strict=True)), "-c", "-P", "16", "4", str(apk.resolve())],
         check=True,
@@ -223,9 +242,17 @@ def main() -> int:
     parser.add_argument("--aapt2", type=Path, required=True)
     parser.add_argument("--zipalign", type=Path, required=True)
     parser.add_argument("--version-code", type=int, required=True)
+    parser.add_argument("--application-id")
     args = parser.parse_args()
     try:
-        verify(args.apk, set(args.abis), args.aapt2, args.zipalign, args.version_code)
+        verify(
+            args.apk,
+            set(args.abis),
+            args.aapt2,
+            args.zipalign,
+            args.version_code,
+            args.application_id,
+        )
     except (
         OSError,
         ValueError,

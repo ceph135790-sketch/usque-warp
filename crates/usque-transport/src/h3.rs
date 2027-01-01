@@ -2004,7 +2004,9 @@ impl RegionHandoff {
         // PTOs counted before relay.begin_direct() belong to the bootstrap
         // helper and must not poison the Direct stability budget.
         let direct_pto_count = pto_count.saturating_sub(self.pto_baseline);
-        let pto_increased = self.direct_pto_count.is_some_and(|previous| direct_pto_count > previous);
+        let pto_increased = self
+            .direct_pto_count
+            .is_some_and(|previous| direct_pto_count > previous);
         self.direct_pto_count = Some(direct_pto_count);
         if pto_increased || direct_pto_count > 2 {
             self.reset_stability();
@@ -2026,7 +2028,6 @@ impl RegionHandoff {
                     self.stability_samples = self.stability_samples.saturating_add(1);
                     self.last_stability_sample_at = Some(now);
                 }
-
             }
             None => {
                 self.stability_started_at = Some(now);

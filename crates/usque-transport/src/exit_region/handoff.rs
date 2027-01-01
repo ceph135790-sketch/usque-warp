@@ -337,6 +337,7 @@ mod tests {
                 address,
                 prefix_len: if address.is_ipv4() { 32 } else { 128 },
             }],
+            assignments_advertised: true,
             ..Default::default()
         }
     }

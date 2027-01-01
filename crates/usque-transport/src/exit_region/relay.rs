@@ -130,7 +130,7 @@ impl Setup {
                 peer,
                 channel: RwLock::new(Some(Channel { udp, control })),
                 observation: self.observation.clone(),
-                switching: CancellationToken::new(),
+                direct_started: CancellationToken::new(),
                 switched: CancellationToken::new(),
             }))
         };
@@ -186,7 +186,9 @@ pub(crate) struct Relay {
     pub(crate) peer: SocketAddr,
     channel: RwLock<Option<Channel>>,
     observation: Option<Arc<ManualObservation>>,
-    switching: CancellationToken,
+    /// Cancelled when main-session QUIC packets begin using the real socket.
+    /// The helper receive path deliberately remains alive until validation.
+    direct_started: CancellationToken,
     switched: CancellationToken,
 }
 
@@ -195,8 +197,26 @@ impl Relay {
         self.switched.is_cancelled()
     }
 
-    /// A failed upstream cannot trigger this switch. Only a successful
-    /// authenticated CONNECT-IP response permits rebinding this path.
+    pub(crate) fn direct_started(&self) -> bool {
+        self.direct_started.is_cancelled()
+    }
+
+    /// Start transmitting the existing QUIC connection through the already
+    /// protected physical socket. Do not close the helper: its receive side
+    /// remains available while the direct path is being validated.
+    pub(crate) fn begin_direct(&self) {
+        if !self.direct_started.is_cancelled() && !self.switched.is_cancelled() {
+            tracing::info!(
+                peer_family = if self.peer.is_ipv4() { "ipv4" } else { "ipv6" },
+                peer_port = self.peer.port(),
+                "Exit Region handoff: switching main QUIC sends to the direct UDP socket; helper remains active"
+            );
+            self.direct_started.cancel();
+        }
+    }
+
+    /// Close the helper only after the direct QUIC and CONNECT-IP data paths
+    /// have both been validated by the H3 actor.
     pub(crate) async fn switch_to_local(
         &self,
         cancel: &CancellationToken,
@@ -209,21 +229,19 @@ impl Relay {
                 _ = check.measured.cancelled() => {}
             }
         }
-        self.switching.cancel();
+        self.begin_direct();
+        // Cancel in-flight helper receives before acquiring the write lock.
+        // This releases their read guards and lets us tear down the underlay.
+        self.switched.cancel();
         let mut guard = self.channel.write().await;
         if let Some(mut old) = guard.take() {
             old.udp.shutdown().await;
         }
-        self.switched.cancel();
+        tracing::info!(
+            peer_family = if self.peer.is_ipv4() { "ipv4" } else { "ipv6" },
+            "Exit Region handoff: helper underlay closed after direct data-plane validation"
+        );
         Ok(())
-    }
-
-    async fn wait_for_switch(&self, cancel: &CancellationToken) -> io::Result<()> {
-        tokio::select! {
-            biased;
-            _ = cancel.cancelled() => Err(io::ErrorKind::Interrupted.into()),
-            _ = self.switched.cancelled() => Ok(()),
-        }
     }
 
     pub(crate) async fn send(
@@ -235,42 +253,36 @@ impl Relay {
         if peer != self.peer {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        if self.switched.is_cancelled() {
+        if self.direct_started.is_cancelled() || self.switched.is_cancelled() {
             return Ok(false);
         }
-        {
-            let channel = self.channel.read().await;
-            let Some(channel) = channel.as_ref() else {
-                return Ok(false);
-            };
-            tokio::select! {
-                biased;
-                _ = cancel.cancelled() => return Err(io::ErrorKind::Interrupted.into()),
-                _ = self.switching.cancelled() => {},
-                result = channel.send(peer, payload) => return result.map(|_| true).map_err(|_| io::ErrorKind::BrokenPipe.into()),
-            }
+        let channel = self.channel.read().await;
+        let Some(channel) = channel.as_ref() else {
+            return Ok(false);
+        };
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err(io::ErrorKind::Interrupted.into()),
+            _ = self.direct_started.cancelled() => Ok(false),
+            result = channel.send(peer, payload) =>
+                result.map(|_| true).map_err(|_| io::ErrorKind::BrokenPipe.into()),
         }
-        self.wait_for_switch(cancel).await?;
-        Ok(false)
     }
 
     pub(crate) async fn receive(&self, cancel: &CancellationToken) -> io::Result<Option<Bytes>> {
         if self.switched.is_cancelled() {
             return Ok(None);
         }
-        {
-            let channel = self.channel.read().await;
-            let Some(channel) = channel.as_ref() else {
-                return Ok(None);
-            };
-            tokio::select! {
-                biased;
-                _ = cancel.cancelled() => return Err(io::ErrorKind::Interrupted.into()),
-                _ = self.switching.cancelled() => {},
-                result = channel.receive(self.peer) => return result.map(Some).map_err(|_| io::ErrorKind::BrokenPipe.into()),
-            }
+        let channel = self.channel.read().await;
+        let Some(channel) = channel.as_ref() else {
+            return Ok(None);
+        };
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err(io::ErrorKind::Interrupted.into()),
+            _ = self.switched.cancelled() => Ok(None),
+            result = channel.receive(self.peer) =>
+                result.map(Some).map_err(|_| io::ErrorKind::BrokenPipe.into()),
         }
-        self.wait_for_switch(cancel).await?;
-        Ok(None)
     }
 }

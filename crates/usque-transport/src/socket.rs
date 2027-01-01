@@ -409,6 +409,8 @@ pub enum RegionHandoffLogPhase {
     ProbeSent,
     DirectQuicAccepted,
     DirectDataPlaneConfirmed,
+    DirectProgress,
+    DirectStable,
     HelperClosed,
     Failed,
 }
@@ -422,6 +424,8 @@ impl RegionHandoffLogPhase {
             Self::ProbeSent => "probe_sent",
             Self::DirectQuicAccepted => "direct_quic_accepted",
             Self::DirectDataPlaneConfirmed => "direct_data_plane_confirmed",
+            Self::DirectProgress => "direct_progress",
+            Self::DirectStable => "direct_stable",
             Self::HelperClosed => "helper_closed",
             Self::Failed => "failed",
         }
@@ -438,6 +442,10 @@ pub struct RegionHandoffLogRecord {
     pub direct_quic_packets: u64,
     pub helper_quic_packets: u64,
     pub probe_packets_sent: u64,
+    pub direct_ack_bytes: u64,
+    pub direct_ack_updates: u64,
+    pub direct_pto_count: u64,
+    pub direct_probe_responses: u64,
 }
 
 /// Called immediately after a socket is created and before any endpoint

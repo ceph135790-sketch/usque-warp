@@ -1722,7 +1722,8 @@ impl TransportError {
                 crate::exit_region::RegionError::Cleanup => {
                     (Code::PlatformRecoveryPending, Stage::PlatformRecovery)
                 }
-                crate::exit_region::RegionError::MissingHelper
+                crate::exit_region::RegionError::HelperRejected
+                | crate::exit_region::RegionError::MissingHelper
                 | crate::exit_region::RegionError::NoNodes
                 | crate::exit_region::RegionError::WrongCountry => {
                     (Code::ConfigurationInvalid, Stage::TunnelStartup)

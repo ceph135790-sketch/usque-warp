@@ -404,6 +404,10 @@ impl PreparedTcpSocket {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegionHandoffLogPhase {
     ConnectIpAccepted,
+    WarmupStarted,
+    WarmupCompleted,
+    WarmupTimedOut,
+    WarmupFailed,
     DirectStarted,
     ProbeCreated,
     ProbeQueued,
@@ -419,6 +423,10 @@ impl RegionHandoffLogPhase {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::ConnectIpAccepted => "connect_ip_accepted",
+            Self::WarmupStarted => "warmup_started",
+            Self::WarmupCompleted => "warmup_completed",
+            Self::WarmupTimedOut => "warmup_timed_out",
+            Self::WarmupFailed => "warmup_failed",
             Self::DirectStarted => "direct_started",
             Self::ProbeCreated => "probe_created",
             Self::ProbeQueued => "probe_queued",

@@ -605,6 +605,28 @@ impl UdpBatchIo {
         }
     }
 
+    /// Send one datagram on the protected physical socket even while the
+    /// region relay is still carrying the main WARP session.
+    pub(crate) async fn send_direct(
+        &self,
+        payload: &[u8],
+        destination: SocketAddr,
+        cancel: &CancellationToken,
+    ) -> io::Result<usize> {
+        loop {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(cancelled_error()),
+                ready = self.socket.writable() => ready?,
+            }
+            match self.socket.try_send_to(payload, destination) {
+                Ok(written) => return Ok(written),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
     pub async fn send_batch(
         &self,
         batch: &[SendDatagram<'_>],

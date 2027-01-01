@@ -95,6 +95,7 @@ const CAPSULE_PROTOCOL_VALUE: &[u8] = b"?1";
 const CONNECTION_ID_LENGTH: usize = 20;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const REGION_HANDOFF_TIMEOUT: Duration = Duration::from_secs(45);
+const REGION_DIRECT_WARMUP_BUDGET: Duration = Duration::from_millis(400);
 const REGION_HANDOFF_PROBE_INTERVAL: Duration = Duration::from_millis(450);
 const REGION_HANDOFF_STABILITY_WINDOW: Duration = Duration::from_secs(30);
 const REGION_HANDOFF_ACK_FRESHNESS: Duration = Duration::from_secs(3);
@@ -692,6 +693,18 @@ async fn connect_h3_application(
     )?;
     let path_sockets = PathSocketSet::with_active(active_path)
         .map_err(|error| TransportError::Http3(error.to_string()))?;
+    let mut direct_warmup = if relay.is_some() {
+        match DirectQuicWarmup::prepare(endpoint, sni, identity, local_address, family_ceiling) {
+            Ok(warmup) => Some(warmup),
+            Err(error) => {
+                tracing::warn!(%error, "Exit Region Direct QUIC Warm Up could not be prepared; keeping the existing Direct verification path");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let direct_warmup_cid = direct_warmup.as_ref().map(|warmup| warmup.connection_id);
     let actor_cancellation = cancellation.child_token();
     let task = AbortOnDropHandle::new(tokio::spawn(run_h3_actor(
         path_sockets,
@@ -714,6 +727,8 @@ async fn connect_h3_application(
         PmtuPathKey::new(local_address, endpoint),
         l4,
         relay.clone(),
+        direct_warmup,
+        direct_warmup_cid,
         identity.assigned_ipv4,
         identity.assigned_ipv6,
         actor_cancellation.clone(),
@@ -837,6 +852,167 @@ fn quic_config_with_features(
     Ok((config, pin_state))
 }
 
+/// A short-lived, direct-only QUIC rehearsal. It never opens an HTTP/3
+/// CONNECT-IP stream and has a private CID so its packets cannot enter the
+/// main WARP connection's receive path.
+struct DirectQuicWarmup {
+    connection: H3QuicConnection,
+    handshake: Arc<PinState>,
+    connection_id: [u8; CONNECTION_ID_LENGTH],
+    deadline: Option<Instant>,
+    family_ceiling: usize,
+}
+
+impl DirectQuicWarmup {
+    fn prepare(
+        endpoint: SocketAddr,
+        sni: &str,
+        identity: &MasqueTlsIdentity,
+        local_address: SocketAddr,
+        family_ceiling: usize,
+    ) -> Result<Self, TransportError> {
+        let (mut config, handshake) = quic_config(identity, family_ceiling)?;
+        // Rehearsal is intentionally a small handshake only. Do not start
+        // PMTU discovery or create a second CONNECT-IP data plane.
+        config.set_max_send_udp_payload_size(INITIAL_SAFE_UDP_PAYLOAD);
+        config.discover_pmtu(false);
+        let mut connection_id = [0u8; CONNECTION_ID_LENGTH];
+        boring::rand::rand_bytes(&mut connection_id)?;
+        let source_connection_id = quiche::ConnectionId::from_ref(&connection_id);
+        let connection = quiche::connect_with_buffer_factory::<H3BufferFactory>(
+            Some(sni),
+            &source_connection_id,
+            local_address,
+            endpoint,
+            &mut config,
+        )
+        .map_err(|error| {
+            TransportError::Http3(format!("create Direct QUIC rehearsal: {error:?}"))
+        })?;
+        Ok(Self {
+            connection,
+            handshake,
+            connection_id,
+            deadline: None,
+            family_ceiling,
+        })
+    }
+
+    fn start(&mut self) {
+        if self.deadline.is_none() {
+            self.deadline = Some(Instant::now() + REGION_DIRECT_WARMUP_BUDGET);
+        }
+    }
+
+    fn is_started(&self) -> bool {
+        self.deadline.is_some()
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        self.deadline
+    }
+
+    fn is_expired(&self, now: Instant) -> bool {
+        self.deadline.is_some_and(|deadline| now >= deadline)
+    }
+
+    fn is_established(&self) -> bool {
+        self.connection.is_established()
+    }
+
+    fn receive(
+        &mut self,
+        packet: &mut [u8],
+        info: quiche::RecvInfo,
+    ) -> Result<(), TransportError> {
+        match self.connection.recv(packet, info) {
+            Ok(_) | Err(quiche::Error::Done) => {}
+            Err(error) => {
+                return Err(TransportError::Http3(format!(
+                    "Direct QUIC rehearsal receive: {error:?}"
+                )));
+            }
+        }
+        if self.connection.is_established() {
+            self.handshake.verify_handshake(None)?;
+        }
+        Ok(())
+    }
+
+    async fn flush_direct(
+        &mut self,
+        paths: &PathSocketSet,
+        cancel: &CancellationToken,
+    ) -> Result<(), TransportError> {
+        if !self.is_started() || self.is_expired(Instant::now()) {
+            return Ok(());
+        }
+        let mut output = vec![0u8; self.family_ceiling.max(INITIAL_SAFE_UDP_PAYLOAD)];
+        for _ in 0..16 {
+            if cancel.is_cancelled() {
+                return Err(TransportError::TunnelClosed);
+            }
+            let (written, info) = match self.connection.send(&mut output) {
+                Ok(result) => result,
+                Err(quiche::Error::Done) => break,
+                Err(error) => {
+                    return Err(TransportError::Http3(format!(
+                        "Direct QUIC rehearsal send: {error:?}"
+                    )));
+                }
+            };
+            let now = StdInstant::now();
+            if info.at > now {
+                let scheduled = Instant::from_std(info.at);
+                if self.deadline.is_some_and(|deadline| scheduled >= deadline) {
+                    break;
+                }
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return Err(TransportError::TunnelClosed),
+                    _ = sleep_until(scheduled) => {}
+                }
+            }
+            let io = paths
+                .io_for_send(info.from, info.to)
+                .map_err(|error| TransportError::Http3(error.to_string()))?;
+            let sent = io
+                .send_direct(&output[..written], info.to, cancel)
+                .await
+                .map_err(TransportError::Io)?;
+            if sent != written {
+                return Err(TransportError::Io(std::io::Error::new(
+                    std::io::ErrorKind::WriteZero,
+                    "short Direct QUIC rehearsal datagram",
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn quic_packet_targets_connection_id(
+    packet: &[u8],
+    connection_id: &[u8; CONNECTION_ID_LENGTH],
+) -> bool {
+    let Some(first) = packet.first().copied() else {
+        return false;
+    };
+    if first & 0x80 != 0 {
+        // Long-header packet: first byte, version, DCID length, then DCID.
+        let Some(dcid_length) = packet.get(5).copied().map(usize::from) else {
+            return false;
+        };
+        dcid_length == CONNECTION_ID_LENGTH
+            && packet.get(6..6 + CONNECTION_ID_LENGTH) == Some(connection_id.as_slice())
+    } else if first & 0x40 != 0 {
+        // Short-header packet: this client advertised a fixed 20-byte SCID.
+        packet.get(1..1 + CONNECTION_ID_LENGTH) == Some(connection_id.as_slice())
+    } else {
+        false
+    }
+}
+
 fn quiche_congestion_control(
     algorithm: usque_core::CongestionControlAlgorithm,
 ) -> quiche::CongestionControlAlgorithm {
@@ -951,6 +1127,8 @@ async fn run_h3_actor(
     initial_path: PmtuPathKey,
     l4: Option<crate::l4::L4Actor>,
     region_relay: Option<Arc<crate::exit_region::Relay>>,
+    mut direct_warmup: Option<DirectQuicWarmup>,
+    direct_warmup_cid: Option<[u8; CONNECTION_ID_LENGTH]>,
     assigned_ipv4: Ipv4Addr,
     assigned_ipv6: Ipv6Addr,
     cancellation: CancellationToken,
@@ -983,6 +1161,8 @@ async fn run_h3_actor(
         initial_path,
         l4,
         region_relay,
+        direct_warmup,
+        direct_warmup_cid,
         assigned_ipv4,
         assigned_ipv6,
         cancellation,
@@ -1017,6 +1197,8 @@ async fn drive_h3_actor(
     initial_path: PmtuPathKey,
     mut l4: Option<crate::l4::L4Actor>,
     mut region_relay: Option<Arc<crate::exit_region::Relay>>,
+    mut direct_warmup: Option<DirectQuicWarmup>,
+    direct_warmup_cid: Option<[u8; CONNECTION_ID_LENGTH]>,
     assigned_ipv4: Ipv4Addr,
     assigned_ipv6: Ipv6Addr,
     cancellation: CancellationToken,
@@ -1029,6 +1211,7 @@ async fn drive_h3_actor(
     let mut ready = false;
     let mut control = ConnectIpControlPlane::new(control_tx);
     let mut region_handoff = region_relay.as_ref().map(|_| RegionHandoff::default());
+    let mut direct_relay_started = false;
     let mut pending_batch: Option<OutgoingBatch> = None;
     let mut wire_datagrams = VecDeque::with_capacity(MAX_PENDING_WIRE_DATAGRAMS);
     let mut datagram_entries = VecDeque::with_capacity(DATAGRAM_SEND_QUEUE_CAPACITY);
@@ -1070,6 +1253,56 @@ async fn drive_h3_actor(
     quality_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
     loop {
+        if let Some(warmup) = direct_warmup.as_mut().filter(|warmup| warmup.is_started()) {
+            if let Err(error) = warmup.flush_direct(path_sockets, &io_cancel).await {
+                tracing::warn!(%error, "Exit Region Direct QUIC Warm Up failed; continuing with the existing Direct path validation");
+                direct_warmup = None;
+            } else if warmup.is_established() {
+                tracing::info!("Exit Region Direct QUIC Warm Up completed a full pinned TLS handshake");
+                if let Some(handoff) = region_handoff.as_ref() {
+                    publish_region_handoff_log(
+                        region_handoff_logger.as_ref(),
+                        handoff,
+                        RegionHandoffLogPhase::WarmupCompleted,
+                        Instant::now(),
+                    );
+                }
+                direct_warmup = None;
+            } else if warmup.is_expired(Instant::now()) {
+                tracing::warn!("Exit Region Direct QUIC Warm Up reached its bounded rehearsal window without completing; continuing with Direct verification");
+                if let Some(handoff) = region_handoff.as_ref() {
+                    publish_region_handoff_log(
+                        region_handoff_logger.as_ref(),
+                        handoff,
+                        RegionHandoffLogPhase::WarmupTimedOut,
+                        Instant::now(),
+                    );
+                }
+                direct_warmup = None;
+            }
+        }
+        if !direct_relay_started
+            && region_handoff.as_ref().is_some_and(RegionHandoff::is_started)
+            && direct_warmup.is_none()
+        {
+            if let Some(relay) = region_relay.as_ref() {
+                relay.begin_direct();
+                direct_relay_started = true;
+                if let Some(handoff) = region_handoff.as_ref() {
+                    publish_region_handoff_log(
+                        region_handoff_logger.as_ref(),
+                        handoff,
+                        RegionHandoffLogPhase::DirectStarted,
+                        Instant::now(),
+                    );
+                }
+                tracing::info!(
+                    timeout_ms = REGION_HANDOFF_TIMEOUT.as_millis() as u64,
+                    probe_interval_ms = REGION_HANDOFF_PROBE_INTERVAL.as_millis() as u64,
+                    "Exit Region handoff: direct QUIC rehearsal ended; validating the original WARP session on the protected Direct socket while Helper remains available"
+                );
+            }
+        }
         if io_cancel.is_cancelled() {
             return Err(TransportError::TunnelClosed);
         }
@@ -1242,18 +1475,27 @@ async fn drive_h3_actor(
                         RegionHandoffLogPhase::ConnectIpAccepted,
                         started_at,
                     );
-                    relay.begin_direct();
-                    publish_region_handoff_log(
-                        region_handoff_logger.as_ref(),
-                        handoff,
-                        RegionHandoffLogPhase::DirectStarted,
-                        started_at,
-                    );
-                    tracing::info!(
-                        timeout_ms = REGION_HANDOFF_TIMEOUT.as_millis() as u64,
-                        probe_interval_ms = REGION_HANDOFF_PROBE_INTERVAL.as_millis() as u64,
-                        "Exit Region handoff: CONNECT-IP accepted through helper; validating direct path while helper stays alive"
-                    );
+                    if let Some(warmup) = direct_warmup.as_mut() {
+                        warmup.start();
+                        publish_region_handoff_log(
+                            region_handoff_logger.as_ref(),
+                            handoff,
+                            RegionHandoffLogPhase::WarmupStarted,
+                            started_at,
+                        );
+                        tracing::info!(
+                            warmup_budget_ms = REGION_DIRECT_WARMUP_BUDGET.as_millis() as u64,
+                            "Exit Region: starting a separate full QUIC TLS rehearsal directly on the protected physical UDP socket; the original WARP session stays on Helper"
+                        );
+                    } else {
+                        publish_region_handoff_log(
+                            region_handoff_logger.as_ref(),
+                            handoff,
+                            RegionHandoffLogPhase::WarmupFailed,
+                            started_at,
+                        );
+                        tracing::warn!("Exit Region: Direct QUIC Warm Up unavailable; proceeding to the ordinary Direct path challenge and stability verification");
+                    }
                 }
 
                 if let Some(handoff) = region_handoff.as_mut().filter(|state| state.is_active()) {
@@ -1505,6 +1747,10 @@ async fn drive_h3_actor(
 
         let quic_deadline =
             Instant::now() + connection.timeout().unwrap_or(Duration::from_secs(60));
+        let warmup_deadline = direct_warmup
+            .as_ref()
+            .and_then(DirectQuicWarmup::deadline)
+            .unwrap_or_else(|| Instant::now() + Duration::from_secs(86_400));
         let wire_deadline = wire_datagrams
             .front()
             .map(|datagram| Instant::from_std(datagram.send_info.at))
@@ -1539,6 +1785,27 @@ async fn drive_h3_actor(
                             let source = datagram.source;
                             let destination = datagram.destination;
                             let receive_path = datagram.path;
+                            if receive_path == UdpReceivePath::Direct
+                                && direct_warmup_cid.is_some_and(|connection_id| {
+                                    quic_packet_targets_connection_id(
+                                        datagram.payload(),
+                                        &connection_id,
+                                    )
+                                })
+                            {
+                                if let Some(warmup) = direct_warmup.as_mut() {
+                                    if let Err(error) = warmup.receive(
+                                        datagram.payload_mut(),
+                                        quiche::RecvInfo { from: source, to: destination },
+                                    ) {
+                                        tracing::warn!(%error, "Exit Region Direct QUIC Warm Up packet rejected; continuing with Direct verification");
+                                        direct_warmup = None;
+                                    }
+                                }
+                                // Rehearsal packets, including late packets after
+                                // the 400ms window, must never reach main WARP QUIC.
+                                continue;
+                            }
                             let acked_bytes_before = connection.stats().acked_bytes;
                             let (dropped, quic_accepted) = receive_and_drain_quic_datagram_observed(
                                 &mut connection,
@@ -1734,6 +2001,7 @@ async fn drive_h3_actor(
             _ = sleep_until(wire_deadline), if !wire_datagrams.is_empty() && !wire_is_due => {}
             _ = sleep_until(Instant::from_std(pmtu_suppressed_until.unwrap_or_else(StdInstant::now))), if pmtu_suppressed_until.is_some() => {}
             _ = sleep_until(quic_deadline) => connection.on_timeout(),
+            _ = sleep_until(warmup_deadline), if direct_warmup.as_ref().is_some_and(DirectQuicWarmup::is_started) => {},
             _ = keepalive.tick(), if connection.is_established() => {
                 if l4.as_ref().is_none_or(crate::l4::L4Actor::has_activity) {
                 connection

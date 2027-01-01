@@ -501,14 +501,13 @@ impl UdpBatchIo {
                 // Both ingress paths stay live during handoff. A helper packet
                 // is tagged separately so it can never validate the direct path.
                 tokio::select! {
-                    biased;
                     _ = cancel.cancelled() => return Err(cancelled_error()),
+                    ready = self.socket.readable() => ready?,
                     data = relay.receive(cancel) => {
                         if let Some(data) = data? {
                             return self.push_helper_datagram(output, data, relay, cancel).await;
                         }
                     }
-                    ready = self.socket.readable() => ready?,
                 }
             } else if let Some(data) = relay.receive(cancel).await? {
                 return self.push_helper_datagram(output, data, relay, cancel).await;

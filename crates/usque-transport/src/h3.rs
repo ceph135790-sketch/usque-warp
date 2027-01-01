@@ -2071,7 +2071,6 @@ impl RegionHandoff {
     }
 }
 
-
 #[derive(Default)]
 struct GoAwayState {
     deadline: Option<Instant>,

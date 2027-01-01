@@ -28,6 +28,7 @@ internal class AndroidLogStore internal constructor(
         File,
         ByteArray,
     ) -> Unit = { file, bytes -> FileOutputStream(file, true).use { it.write(bytes) } },
+    private val textDirectory: File? = null,
 ) {
     enum class Event {
         SERVICE_CREATED,
@@ -77,6 +78,7 @@ internal class AndroidLogStore internal constructor(
     private var written = 0L
     private var dropped = 0L
     private var writeFailures = 0L
+    private var textWriteFailures = 0L
     private var clearFailures = 0L
     private var rotationSequence = 0L
 
@@ -251,6 +253,13 @@ internal class AndroidLogStore internal constructor(
                             }
                             enforceTotalSize(directory)
                         }
+                        if (textDirectory != null) {
+                            try {
+                                appendTextRecord(command.line)
+                            } catch (_: Exception) {
+                                synchronized(lock) { textWriteFailures++ }
+                            }
+                        }
                         synchronized(lock) { written++ }
                     } catch (_: Exception) {
                         synchronized(lock) { writeFailures++ }
@@ -267,6 +276,7 @@ internal class AndroidLogStore internal constructor(
                                 "written_count" to written,
                                 "dropped_event_count" to dropped,
                                 "write_failure_count" to writeFailures,
+                                "text_write_failure_count" to textWriteFailures,
                                 "clear_failure_count" to clearFailures,
                                 "queued_event_count" to queuedEvents,
                                 "barrier_completed" to true,
@@ -279,9 +289,16 @@ internal class AndroidLogStore internal constructor(
                 is Command.Clear -> {
                     val cleared =
                         runCatching {
-                            withDirectoryLock(directory) {
+                            val jsonCleared = withDirectoryLock(directory) {
                                 logFiles(directory).all { !it.exists() || it.delete() }
                             }
+                            val textCleared = textDirectory?.let { target ->
+                                withDirectoryLock(target) {
+                                    val active = textLogFile(target)
+                                    !active.exists() || active.delete()
+                                }
+                            } ?: true
+                            jsonCleared && textCleared
                         }.getOrDefault(false)
                     synchronized(lock) {
                         if (cleared) {
@@ -289,6 +306,7 @@ internal class AndroidLogStore internal constructor(
                             written = 0
                             dropped = 0
                             writeFailures = 0
+                            textWriteFailures = 0
                             clearFailures = 0
                         } else {
                             clearFailures++
@@ -298,6 +316,59 @@ internal class AndroidLogStore internal constructor(
                 }
             }
         }
+    }
+
+    /**
+     * Append a readable, redacted projection of the JSONL event. This runs on
+     * the single writer thread, never on VPN or native callback threads.
+     */
+    private fun appendTextRecord(line: ByteArray) {
+        val target = textDirectory ?: return
+        val source = JSONObject(line.toString(Charsets.UTF_8))
+        val timestamp = source.getString("timestamp")
+        val level = source.getString("level")
+        val event = source.getString("event")
+        val details =
+            source.keys().asSequence()
+                .filter { it !in setOf("timestamp", "level", "event") }
+                .sorted()
+                .map { key -> "$key=${source.get(key)}" }
+                .toList()
+        val record =
+            buildString {
+                append(timestamp)
+                append(" [")
+                append(level)
+                append("] ")
+                append(event)
+                for (detail in details) {
+                    append(" | ")
+                    append(detail)
+                }
+                append('\n')
+            }.toByteArray(Charsets.UTF_8)
+
+        withDirectoryLock(target) {
+            val active = textLogFile(target)
+            if (active.isFile && active.length() >= MAX_TEXT_LOG_BYTES) {
+                val keep = minOf(active.length(), KEEP_TEXT_LOG_BYTES).toInt()
+                val tail = ByteArray(keep)
+                RandomAccessFile(active, "r").use { input ->
+                    input.seek(active.length() - keep)
+                    input.readFully(tail)
+                }
+                val firstRecordEnd = tail.indexOf('\n'.code.toByte())
+                val firstRecordStart = if (firstRecordEnd >= 0) firstRecordEnd + 1 else tail.size
+                FileOutputStream(active, false).use { output ->
+                    if (firstRecordStart < tail.size) {
+                        output.write(tail, firstRecordStart, tail.size - firstRecordStart)
+                    }
+                }
+                tail.fill(0)
+            }
+            FileOutputStream(active, true).use { it.write(record) }
+        }
+        record.fill(0)
     }
 
     private fun rotateIfNeeded() {
@@ -320,6 +391,8 @@ internal class AndroidLogStore internal constructor(
         private const val MAX_DIAGNOSTIC_BYTES = 2 * 1024 * 1024
         private const val ROTATE_BYTES = 4L * 1024L * 1024L
         private const val MAX_TOTAL_BYTES = 20L * 1024L * 1024L
+        private const val MAX_TEXT_LOG_BYTES = 8L * 1024L * 1024L
+        private const val KEEP_TEXT_LOG_BYTES = 4L * 1024L * 1024L
         private const val RETENTION_MILLIS = 7L * 24L * 60L * 60L * 1_000L
         private const val MAX_CONTROL_COMMANDS = 8
         private const val CONTROL_TIMEOUT_SECONDS = 5L
@@ -342,6 +415,7 @@ internal class AndroidLogStore internal constructor(
         private val ALLOWED_HANDOFF_PHASES =
             setOf(
                 "connect_ip_accepted",
+                "helper_pinned",
                 "direct_started",
                 "probe_created",
                 "probe_sent",
@@ -375,9 +449,22 @@ internal class AndroidLogStore internal constructor(
 
         private fun directory(context: Context): File = File(context.applicationContext.noBackupFilesDir, "logs")
 
+        private fun textDirectory(context: Context): File =
+            File(
+                context.applicationContext.getExternalFilesDir(null) ?: context.applicationContext.filesDir,
+                "UsqueClone",
+            )
+
+        private fun textLogFile(directory: File): File = File(directory, "connection-detail.txt")
+
         fun forContext(context: Context): AndroidLogStore {
             val directory = directory(context)
-            return synchronized(owners) { owners.getOrPut(directory.absolutePath) { AndroidLogStore(directory) } }
+            val textDirectory = textDirectory(context)
+            return synchronized(owners) {
+                owners.getOrPut(directory.absolutePath) {
+                    AndroidLogStore(directory, textDirectory = textDirectory)
+                }
+            }
         }
 
         fun readPersisted(context: Context): Snapshot =
@@ -391,11 +478,16 @@ internal class AndroidLogStore internal constructor(
             )
 
         fun clearPersisted(context: Context) {
-            check(
-                withDirectoryLock(
-                    directory(context),
-                ) { logFiles(directory(context)).all { !it.exists() || it.delete() } },
-            ) {
+            val logsCleared =
+                withDirectoryLock(directory(context)) {
+                    logFiles(directory(context)).all { !it.exists() || it.delete() }
+                }
+            val textCleared =
+                withDirectoryLock(textDirectory(context)) {
+                    val active = textLogFile(textDirectory(context))
+                    !active.exists() || active.delete()
+                }
+            check(logsCleared && textCleared) {
                 "Android logs could not be cleared"
             }
         }

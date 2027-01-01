@@ -266,6 +266,67 @@ class AndroidLogStoreTest {
     }
 
     @Test
+    fun exitRegionHandoffPhasesAndCountersSurviveDiagnosticRedaction() {
+        val directory = Files.createTempDirectory("usque-region-handoff-log-test").toFile()
+        try {
+            val store = AndroidLogStore(directory, Executor(Runnable::run))
+            store.record(
+                AndroidLogStore.Event.REGION_HANDOFF_PHASE,
+                phase = "connectingH3",
+                mode = "vpn",
+                transport = "h3",
+                handoffPhase = "direct_data_plane_confirmed",
+                handoffElapsedMs = 1_240,
+                handoffTimeoutMs = 10_000,
+                directQuicPackets = 3,
+                helperQuicPackets = 8,
+                probePacketsSent = 2,
+            )
+            store.record(
+                AndroidLogStore.Event.REGION_HANDOFF_FAILED,
+                phase = "error",
+                mode = "vpn",
+                transport = "h3",
+                handoffPhase = "failed",
+                handoffElapsedMs = 10_000,
+                handoffTimeoutMs = 10_000,
+                directQuicPackets = 0,
+                helperQuicPackets = 14,
+                probePacketsSent = 22,
+            )
+
+            val snapshot = store.capture().get()
+            val safe = AndroidLogStore.fromMap(snapshot.toMap())!!
+            val entries = safe.lines.lineSequence().filter { it.isNotBlank() }.map(::JSONObject).toList()
+
+            assertEquals(2, entries.size)
+            assertEquals("REGION_HANDOFF_PHASE", entries[0].getString("event"))
+            assertEquals("direct_data_plane_confirmed", entries[0].getString("handoff_phase"))
+            assertEquals(1_240L, entries[0].getLong("handoff_elapsed_ms"))
+            assertEquals(10_000L, entries[0].getLong("handoff_timeout_ms"))
+            assertEquals(3L, entries[0].getLong("direct_quic_packets"))
+            assertEquals(8L, entries[0].getLong("helper_quic_packets"))
+            assertEquals(2L, entries[0].getLong("probe_packets_sent"))
+            assertEquals("REGION_HANDOFF_FAILED", entries[1].getString("event"))
+            assertEquals("WARN", entries[1].getString("level"))
+            assertEquals("failed", entries[1].getString("handoff_phase"))
+
+            val hostile =
+                AndroidLogStore.fromMap(
+                    mapOf(
+                        "lines" to safe.lines +
+                            safe.lines.replace("direct_data_plane_confirmed", "private-endpoint.example"),
+                        "health" to safe.health,
+                    ),
+                )!!
+            assertEquals(1L, hostile.health["omitted_line_count"])
+            assertFalse(hostile.lines.contains("private-endpoint.example"))
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
     fun malformedOrUnknownLinesAreExcludedFromDiagnostics() {
         val directory = Files.createTempDirectory("usque-log-test").toFile()
         try {

@@ -489,7 +489,11 @@ internal class AndroidLogStore internal constructor(
                     return false
                 }
                 if (source.has("handoff_phase") &&
-                    source.optString("event") !in setOf(Event.REGION_HANDOFF_PHASE.name, Event.REGION_HANDOFF_FAILED.name)
+                    source.optString("event") !in
+                    setOf(
+                        Event.REGION_HANDOFF_PHASE.name,
+                        Event.REGION_HANDOFF_FAILED.name,
+                    )
                 ) {
                     return false
                 }

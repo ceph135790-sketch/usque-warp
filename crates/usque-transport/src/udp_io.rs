@@ -92,7 +92,7 @@ pub struct ReceivedDatagram {
     pub source: SocketAddr,
     pub destination: SocketAddr,
     /// Identifies the ingress used by the Exit Region helper-to-direct handoff.
-    pub path: UdpReceivePath,
+    pub(crate) path: UdpReceivePath,
 }
 
 struct UdpBufferPool {
@@ -315,7 +315,6 @@ impl std::fmt::Debug for SendDatagram<'_> {
             .field("payload_length", &self.payload.len())
             .field("source_family", &address_family(self.source))
             .field("destination_family", &address_family(self.destination))
-            .field("path", &self.path)
             .finish_non_exhaustive()
     }
 }
@@ -327,6 +326,7 @@ impl std::fmt::Debug for ReceivedDatagram {
             .field("length", &self.length)
             .field("source_family", &address_family(self.source))
             .field("destination_family", &address_family(self.destination))
+            .field("path", &self.path)
             .finish_non_exhaustive()
     }
 }

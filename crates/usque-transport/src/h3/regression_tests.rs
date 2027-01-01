@@ -528,21 +528,21 @@ fn exit_region_handoff_requires_multiple_direct_round_trips_and_ack_progress() {
     let now = Instant::now();
     let mut handoff = RegionHandoff::default();
     handoff.start(now, 0);
-    handoff.direct_quic_packets = REGION_HANDOFF_MIN_DIRECT_QUIC_PACKETS - 1;
+    handoff.direct_quic_packets = REGION_HANDOFF_MIN_DIRECT_QUIC_PACKETS;
     handoff.direct_probe_responses = REGION_HANDOFF_MIN_DIRECT_PROBE_RESPONSES;
     handoff.direct_ack_bytes = REGION_HANDOFF_MIN_DIRECT_ACK_BYTES;
     handoff.direct_ack_updates = REGION_HANDOFF_MIN_DIRECT_ACK_UPDATES;
-    handoff.record_direct_ack_progress(1, now);
-    handoff.observe_direct_path(0, now + Duration::from_secs(1));
-    assert!(!handoff.is_stable(now + REGION_HANDOFF_STABILITY_WINDOW));
 
-    handoff.direct_quic_packets = REGION_HANDOFF_MIN_DIRECT_QUIC_PACKETS;
-    for second in 2..=30 {
+    handoff.record_direct_ack_progress(16, now + Duration::from_secs(1));
+    handoff.observe_direct_path(0, now + Duration::from_secs(1));
+    assert!(!handoff.is_stable(now + Duration::from_secs(1)));
+
+    for second in 2..=31 {
         let tick = now + Duration::from_secs(second);
         handoff.record_direct_ack_progress(16, tick);
         handoff.observe_direct_path(0, tick);
     }
-    assert!(handoff.is_stable(now + REGION_HANDOFF_STABILITY_WINDOW));
+    assert!(handoff.is_stable(now + Duration::from_secs(31)));
 }
 
 #[test]

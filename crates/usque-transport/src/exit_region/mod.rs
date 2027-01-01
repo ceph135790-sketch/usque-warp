@@ -266,7 +266,6 @@ impl Round {
     }
 }
 
-
 struct Attempt<'a> {
     profile: &'a Profile,
     identity: &'a MasqueTlsIdentity,

@@ -415,7 +415,6 @@ internal class AndroidLogStore internal constructor(
         private val ALLOWED_HANDOFF_PHASES =
             setOf(
                 "connect_ip_accepted",
-                "helper_pinned",
                 "direct_started",
                 "probe_created",
                 "probe_sent",

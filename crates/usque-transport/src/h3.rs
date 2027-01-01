@@ -2274,6 +2274,10 @@ thread_local! { static PAYLOAD_LIMIT_LOOKUPS: std::cell::Cell<usize> = const { s
 #[path = "h3/send_progress_tests.rs"]
 mod send_progress_tests;
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the probe queue keeps QUIC context and bounded datagram accounting explicit"
+)]
 fn queue_region_handoff_probe(
     connection: &mut H3QuicConnection,
     stream_id: u64,
@@ -2584,25 +2588,6 @@ impl IncomingBurstFairness {
     }
 }
 
-fn receive_and_drain_quic_datagram(
-    connection: &mut H3QuicConnection,
-    datagram: &mut [u8],
-    info: quiche::RecvInfo,
-    ready_stream_id: Option<u64>,
-    incoming_tx: &mpsc::Sender<PacketBatch>,
-    incoming_batch: &mut PacketBatch,
-) -> Result<usize, TransportError> {
-    Ok(receive_and_drain_quic_datagram_observed(
-        connection,
-        datagram,
-        info,
-        ready_stream_id,
-        incoming_tx,
-        incoming_batch,
-    )?
-    .0)
-}
-
 fn receive_and_drain_quic_datagram_observed(
     connection: &mut H3QuicConnection,
     datagram: &mut [u8],
@@ -2630,15 +2615,6 @@ fn receive_and_drain_quic_datagram_observed(
         )?;
     }
     Ok((dropped, accepted))
-}
-
-fn receive_quic_datagram(
-    connection: &mut H3QuicConnection,
-    datagram: &mut [u8],
-    from: SocketAddr,
-    to: SocketAddr,
-) -> Result<usize, TransportError> {
-    Ok(receive_quic_datagram_observed(connection, datagram, from, to)?.0)
 }
 
 fn receive_quic_datagram_observed(

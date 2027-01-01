@@ -137,8 +137,12 @@ impl Setup {
         tokio::select! {
             biased;
             _ = cancel.cancelled() => Err(TransportError::TunnelClosed),
-            result = tokio::time::timeout_at(deadline, work) =>
-                result.ok().and_then(Result::ok).ok_or_else(|| RegionError::HelperUnavailable.into()),
+            result = tokio::time::timeout_at(deadline, work) => match result {
+                Err(_) => Err(RegionError::HelperUnavailable.into()),
+                Ok(Ok(relay)) => Ok(relay),
+                Ok(Err(DialError::Rejected(407))) => Err(RegionError::HelperRejected.into()),
+                Ok(Err(_)) => Err(RegionError::HelperUnavailable.into()),
+            },
         }
     }
 }

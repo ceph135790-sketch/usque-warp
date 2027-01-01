@@ -44,6 +44,8 @@ pub enum RegionError {
     NoNodes,
     #[error("exit_region_helper_unavailable")]
     HelperUnavailable,
+    #[error("exit_region_helper_unavailable")]
+    HelperRejected,
     #[error("exit_region_wrong_country")]
     WrongCountry,
     #[error("exit_region_timeout")]

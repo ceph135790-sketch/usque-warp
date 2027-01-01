@@ -1253,32 +1253,36 @@ async fn drive_h3_actor(
     quality_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
     loop {
-        if let Some(warmup) = direct_warmup.as_mut().filter(|warmup| warmup.is_started()) {
-            if let Err(error) = warmup.flush_direct(path_sockets, &io_cancel).await {
-                tracing::warn!(%error, "Exit Region Direct QUIC Warm Up failed; continuing with the existing Direct path validation");
-                direct_warmup = None;
-            } else if warmup.is_established() {
-                tracing::info!("Exit Region Direct QUIC Warm Up completed a full pinned TLS handshake");
-                if let Some(handoff) = region_handoff.as_ref() {
-                    publish_region_handoff_log(
-                        region_handoff_logger.as_ref(),
-                        handoff,
-                        RegionHandoffLogPhase::WarmupCompleted,
-                        Instant::now(),
-                    );
+        let warmup_outcome = if let Some(warmup) =
+            direct_warmup.as_mut().filter(|warmup| warmup.is_started())
+        {
+            match warmup.flush_direct(path_sockets, &io_cancel).await {
+                Err(error) => {
+                    tracing::warn!(%error, "Exit Region Direct QUIC Warm Up failed; continuing with the existing Direct path validation");
+                    Some(RegionHandoffLogPhase::WarmupFailed)
                 }
-                direct_warmup = None;
-            } else if warmup.is_expired(Instant::now()) {
-                tracing::warn!("Exit Region Direct QUIC Warm Up reached its bounded rehearsal window without completing; continuing with Direct verification");
-                if let Some(handoff) = region_handoff.as_ref() {
-                    publish_region_handoff_log(
-                        region_handoff_logger.as_ref(),
-                        handoff,
-                        RegionHandoffLogPhase::WarmupTimedOut,
-                        Instant::now(),
-                    );
+                Ok(()) if warmup.is_established() => {
+                    tracing::info!("Exit Region Direct QUIC Warm Up completed a full pinned TLS handshake");
+                    Some(RegionHandoffLogPhase::WarmupCompleted)
                 }
-                direct_warmup = None;
+                Ok(()) if warmup.is_expired(Instant::now()) => {
+                    tracing::warn!("Exit Region Direct QUIC Warm Up reached its bounded rehearsal window without completing; continuing with Direct verification");
+                    Some(RegionHandoffLogPhase::WarmupTimedOut)
+                }
+                Ok(()) => None,
+            }
+        } else {
+            None
+        };
+        if let Some(phase) = warmup_outcome {
+            direct_warmup = None;
+            if let Some(handoff) = region_handoff.as_ref() {
+                publish_region_handoff_log(
+                    region_handoff_logger.as_ref(),
+                    handoff,
+                    phase,
+                    Instant::now(),
+                );
             }
         }
         if !direct_relay_started
@@ -1475,7 +1479,7 @@ async fn drive_h3_actor(
                         RegionHandoffLogPhase::ConnectIpAccepted,
                         started_at,
                     );
-                    if let Some(warmup) = direct_warmup.as_mut() {
+                    let warmup_error = if let Some(warmup) = direct_warmup.as_mut() {
                         warmup.start();
                         publish_region_handoff_log(
                             region_handoff_logger.as_ref(),
@@ -1487,7 +1491,20 @@ async fn drive_h3_actor(
                             warmup_budget_ms = REGION_DIRECT_WARMUP_BUDGET.as_millis() as u64,
                             "Exit Region: starting a separate full QUIC TLS rehearsal directly on the protected physical UDP socket; the original WARP session stays on Helper"
                         );
+                        warmup.flush_direct(path_sockets, &io_cancel).await.err()
                     } else {
+                        None
+                    };
+                    if let Some(error) = warmup_error {
+                        tracing::warn!(%error, "Exit Region Direct QUIC Warm Up could not send its initial flight; proceeding to Direct verification");
+                        direct_warmup = None;
+                        publish_region_handoff_log(
+                            region_handoff_logger.as_ref(),
+                            handoff,
+                            RegionHandoffLogPhase::WarmupFailed,
+                            Instant::now(),
+                        );
+                    } else if direct_warmup.is_none() {
                         publish_region_handoff_log(
                             region_handoff_logger.as_ref(),
                             handoff,
@@ -1793,13 +1810,24 @@ async fn drive_h3_actor(
                                     )
                                 })
                             {
-                                if let Some(warmup) = direct_warmup.as_mut() {
-                                    if let Err(error) = warmup.receive(
-                                        datagram.payload_mut(),
-                                        quiche::RecvInfo { from: source, to: destination },
-                                    ) {
-                                        tracing::warn!(%error, "Exit Region Direct QUIC Warm Up packet rejected; continuing with Direct verification");
-                                        direct_warmup = None;
+                                let warmup_error = direct_warmup.as_mut().and_then(|warmup| {
+                                    warmup
+                                        .receive(
+                                            datagram.payload_mut(),
+                                            quiche::RecvInfo { from: source, to: destination },
+                                        )
+                                        .err()
+                                });
+                                if let Some(error) = warmup_error {
+                                    tracing::warn!(%error, "Exit Region Direct QUIC Warm Up packet rejected; continuing with Direct verification");
+                                    direct_warmup = None;
+                                    if let Some(handoff) = region_handoff.as_ref() {
+                                        publish_region_handoff_log(
+                                            region_handoff_logger.as_ref(),
+                                            handoff,
+                                            RegionHandoffLogPhase::WarmupFailed,
+                                            Instant::now(),
+                                        );
                                     }
                                 }
                                 // Rehearsal packets, including late packets after
@@ -2013,7 +2041,8 @@ async fn drive_h3_actor(
             }
             _ = quality_tick.tick(), if connection.is_established() => {
                 let quality_now = Instant::now();
-                if let Some(handoff) = region_handoff.as_mut().filter(|state| state.is_active()) {
+                if direct_relay_started
+                    && let Some(handoff) = region_handoff.as_mut().filter(|state| state.is_active()) {
                     if let Some(path) = connection.path_stats().find(|path| path.active) {
                         handoff.observe_direct_path(usize_to_u64(path.total_pto_count), quality_now);
                     }

@@ -402,8 +402,53 @@ impl PreparedTcpSocket {
 /// Called immediately after a socket is created and before any endpoint
 /// connection or packet is attempted.
 #[async_trait]
+/// A privacy-safe event from the temporary Exit Region helper-to-direct
+/// handoff. Platforms may persist these in their native application logger.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegionHandoffLogPhase {
+    ConnectIpAccepted,
+    DirectStarted,
+    ProbeCreated,
+    ProbeSent,
+    DirectQuicAccepted,
+    DirectDataPlaneConfirmed,
+    HelperClosed,
+    Failed,
+}
+
+impl RegionHandoffLogPhase {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ConnectIpAccepted => "connect_ip_accepted",
+            Self::DirectStarted => "direct_started",
+            Self::ProbeCreated => "probe_created",
+            Self::ProbeSent => "probe_sent",
+            Self::DirectQuicAccepted => "direct_quic_accepted",
+            Self::DirectDataPlaneConfirmed => "direct_data_plane_confirmed",
+            Self::HelperClosed => "helper_closed",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// Counters only: never includes endpoint addresses, DNS payloads, or identity
+/// material. All values are monotonic within one handoff attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RegionHandoffLogRecord {
+    pub phase: RegionHandoffLogPhase,
+    pub elapsed_ms: u64,
+    pub timeout_ms: u64,
+    pub direct_quic_packets: u64,
+    pub helper_quic_packets: u64,
+    pub probe_packets_sent: u64,
+}
+
 pub trait SocketProtector: Send + Sync {
     fn protect(&self, socket: SocketHandle) -> Result<(), String>;
+
+    /// Optional platform sink for privacy-filtered Exit Region handoff events.
+    /// Desktop and test protectors may leave this as a no-op.
+    fn record_region_handoff(&self, _record: RegionHandoffLogRecord) {}
 
     /// Platforms whose firewall attributes ownership at creation must supply
     /// the socket itself. Callers must never fall back to a user-created FD.

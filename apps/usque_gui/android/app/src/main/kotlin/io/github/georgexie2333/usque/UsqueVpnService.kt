@@ -78,6 +78,17 @@ class UsqueVpnService : VpnService() {
 
         private const val NATIVE_STATUS_INTERVAL_MILLIS = 1_000L
         private const val PHYSICAL_NETWORK_WAIT_MILLIS = 8_000L
+        private val REGION_HANDOFF_LOG_PHASES =
+            setOf(
+                "connect_ip_accepted",
+                "direct_started",
+                "probe_created",
+                "probe_sent",
+                "direct_quic_accepted",
+                "direct_data_plane_confirmed",
+                "helper_closed",
+                "failed",
+            )
         private const val SPLIT_DNS_IPV4 = "198.18.0.1"
         private const val SPLIT_DNS_IPV6 = "fd00::1"
         internal const val RECOVERY_PREFERENCES = "usque_vpn_recovery_v1"

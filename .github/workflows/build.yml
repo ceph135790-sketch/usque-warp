@@ -533,53 +533,68 @@ jobs:
       - name: Verify Redmi 2 ARM64 APK and release hygiene
         run: |
           set -euo pipefail
-          android_sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          android_sdk="$ANDROID_SDK_ROOT"
+          if [ -z "$android_sdk" ]; then android_sdk="$ANDROID_HOME"; fi
           test -n "$android_sdk"
           apksigner="$android_sdk/build-tools/36.0.0/apksigner"
           test -x "$apksigner"
           source_dir=apps/usque_gui/build/app/outputs/flutter-apk
-          apk="$source_dir/app-arm64-v8a-release.apk"
-          test -s "$apk"
           base_version_code="$(sed -nE 's/^version: [^+]+\+([0-9]+)\r?$/\1/p' apps/usque_gui/pubspec.yaml)"
           [[ "$base_version_code" =~ ^[1-9][0-9]*$ ]]
-          python tool/verify_android_apk.py --apk "$apk" \
-            --abis arm64-v8a \
-            --version-code "$((base_version_code * 1000 + 2))" \
-            --aapt2 "$android_sdk/build-tools/36.0.0/aapt2" \
-            --zipalign "$android_sdk/build-tools/36.0.0/zipalign"
-          entries="$RUNNER_TEMP/app-arm64-v8a-release.apk.entries"
-          unzip -Z1 "$apk" > "$entries"
-          actual_abis="$(
-            sed -nE 's#^lib/([^/]+)/.*#\1#p' "$entries" |
-              sort -u |
-              paste -sd ' ' -
-          )"
-          test "$actual_abis" = "arm64-v8a" || {
-            echo "Unexpected ABI set in Redmi 2 APK: $actual_abis" >&2
-            exit 1
-          }
-          grep -q '^lib/arm64-v8a/libusque_android\.so$' "$entries"
-          if grep -Eq 'kernel_blob\.bin|libVkLayer_khronos_validation\.so' "$entries"; then
-            echo "APK contains a forbidden debug artifact." >&2
-            exit 1
-          fi
-          while IFS= read -r library; do
-            extracted="$RUNNER_TEMP/$(tr '/.' '__' <<<"$library")"
-            unzip -p "$apk" "$library" > "$extracted"
-            sections="$extracted.sections"
-            readelf --sections "$extracted" > "$sections"
-            if grep -q '\.debug_info' "$sections"; then
-              echo "$library in Redmi 2 APK contains debug information." >&2
+          declare -A abi_codes=(
+            [app-arm64-v8a-release.apk]=2
+          )
+          declare -A expected_abis=(
+            [app-arm64-v8a-release.apk]="arm64-v8a"
+          )
+          count=0
+          for name in "${!expected_abis[@]}"; do
+            apk="$source_dir/$name"
+            test -s "$apk"
+            read -r -a package_abis <<< "${expected_abis[$name]}"
+            python tool/verify_android_apk.py --apk "$apk" \
+              --abis "${package_abis[@]}" \
+              --version-code "$((base_version_code * 1000 + abi_codes[$name]))" \
+              --aapt2 "$android_sdk/build-tools/36.0.0/aapt2" \
+              --zipalign "$android_sdk/build-tools/36.0.0/zipalign"
+            entries="$RUNNER_TEMP/$name.entries"
+            unzip -Z1 "$apk" > "$entries"
+            actual_abis="$(
+              sed -nE 's#^lib/([^/]+)/.*#\1#p' "$entries" |
+                sort -u |
+                paste -sd ' ' -
+            )"
+            test "$actual_abis" = "arm64-v8a" || {
+              echo "Unexpected ABI set in $name: $actual_abis" >&2
+              exit 1
+            }
+            for abi in "${package_abis[@]}"; do
+              grep -q "^lib/$abi/libusque_android\.so$" "$entries"
+            done
+            if grep -Eq 'kernel_blob\.bin|libVkLayer_khronos_validation\.so' "$entries"; then
+              echo "$name contains a forbidden debug artifact." >&2
               exit 1
             fi
-          done < <(grep '/libusque_android\.so$' "$entries")
-          "$apksigner" verify --verbose --print-certs "$apk"
+            while IFS= read -r library; do
+              extracted="$RUNNER_TEMP/$(tr '/.' '__' <<<"$library")"
+              unzip -p "$apk" "$library" > "$extracted"
+              sections="$extracted.sections"
+              readelf --sections "$extracted" > "$sections"
+              if grep -q '\.debug_info' "$sections"; then
+                echo "$library in $name contains debug information." >&2
+                exit 1
+              fi
+            done < <(grep '/libusque_android\.so$' "$entries")
+            "$apksigner" verify --verbose --print-certs "$apk"
+            count=$((count + 1))
+          done
+          test "$count" -eq 1
           apk_count="$(find "$source_dir" -maxdepth 1 -type f -name '*.apk' | wc -l)"
           test "$apk_count" -eq 1 || {
             echo "Expected exactly one APK, found $apk_count." >&2
             exit 1
           }
-          echo "ANDROID_BUILD_OK=$apk"
+          echo "ANDROID_BUILD_OK=$source_dir/app-arm64-v8a-release.apk"
 
       - name: Archive matching Android Flutter symbols separately
         working-directory: apps/usque_gui

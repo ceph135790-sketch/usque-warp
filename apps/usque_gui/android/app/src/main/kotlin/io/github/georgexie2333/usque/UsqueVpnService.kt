@@ -86,6 +86,8 @@ class UsqueVpnService : VpnService() {
                 "probe_sent",
                 "direct_quic_accepted",
                 "direct_data_plane_confirmed",
+                "direct_progress",
+                "direct_stable",
                 "helper_closed",
                 "failed",
             )
@@ -448,6 +450,10 @@ class UsqueVpnService : VpnService() {
         directQuicPackets: Long,
         helperQuicPackets: Long,
         probePacketsSent: Long,
+        directAckBytes: Long,
+        directAckUpdates: Long,
+        directPtoCount: Long,
+        directProbeResponses: Long,
     ) {
         if (handoffPhase !in REGION_HANDOFF_LOG_PHASES) return
         mainHandler.post {
@@ -469,6 +475,10 @@ class UsqueVpnService : VpnService() {
                 directQuicPackets = directQuicPackets,
                 helperQuicPackets = helperQuicPackets,
                 probePacketsSent = probePacketsSent,
+                directAckBytes = directAckBytes,
+                directAckUpdates = directAckUpdates,
+                directPtoCount = directPtoCount,
+                directProbeResponses = directProbeResponses,
             )
         }
     }
@@ -3546,6 +3556,10 @@ class UsqueVpnService : VpnService() {
         directQuicPackets: Long? = null,
         helperQuicPackets: Long? = null,
         probePacketsSent: Long? = null,
+        directAckBytes: Long? = null,
+        directAckUpdates: Long? = null,
+        directPtoCount: Long? = null,
+        directProbeResponses: Long? = null,
         context: ServiceLogContext = currentLogContext(),
     ) {
         if (snapshotState.clearing) return
@@ -3565,6 +3579,10 @@ class UsqueVpnService : VpnService() {
             directQuicPackets,
             helperQuicPackets,
             probePacketsSent,
+            directAckBytes,
+            directAckUpdates,
+            directPtoCount,
+            directProbeResponses,
         )
     }
 

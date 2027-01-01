@@ -3383,6 +3383,31 @@ impl SocketProtector for AndroidSocketProtector {
         true
     }
 
+    fn record_region_handoff(&self, record: usque_transport::RegionHandoffLogRecord) {
+        // This is a bounded, structured JNI upcall into the existing Android
+        // JSONL logger. Only allowlisted phase names and packet counters cross
+        // the boundary; endpoint addresses and packet contents never do.
+        let _ = self.java_vm.attach_current_thread(|environment| -> jni::errors::Result<()> {
+            let phase = environment.new_string(record.phase.as_str())?;
+            let phase = JObject::from(phase);
+            let number = |value: u64| value.min(i64::MAX as u64) as i64;
+            environment.call_method(
+                &self.service,
+                jni_str!("recordNativeRegionHandoff"),
+                jni_sig!("(Ljava/lang/String;JJJJJ)V"),
+                &[
+                    JValue::Object(&phase),
+                    JValue::Long(number(record.elapsed_ms)),
+                    JValue::Long(number(record.timeout_ms)),
+                    JValue::Long(number(record.direct_quic_packets)),
+                    JValue::Long(number(record.helper_quic_packets)),
+                    JValue::Long(number(record.probe_packets_sent)),
+                ],
+            )?;
+            Ok(())
+        });
+    }
+
     fn subscribe_physical_network(
         &self,
     ) -> Option<tokio::sync::watch::Receiver<PhysicalNetworkSnapshot>> {

@@ -933,11 +933,7 @@ impl DirectQuicWarmup {
         self.connection.is_established()
     }
 
-    fn receive(
-        &mut self,
-        packet: &mut [u8],
-        info: quiche::RecvInfo,
-    ) -> Result<(), TransportError> {
+    fn receive(&mut self, packet: &mut [u8], info: quiche::RecvInfo) -> Result<(), TransportError> {
         match self.connection.recv(packet, info) {
             Ok(_) | Err(quiche::Error::Done) => {}
             Err(error) => {
@@ -1275,11 +1271,15 @@ async fn drive_h3_actor(
                     Some(RegionHandoffLogPhase::WarmupFailed)
                 }
                 Ok(()) if warmup.is_established() => {
-                    tracing::info!("Exit Region Direct QUIC Warm Up completed a full pinned TLS handshake");
+                    tracing::info!(
+                        "Exit Region Direct QUIC Warm Up completed a full pinned TLS handshake"
+                    );
                     Some(RegionHandoffLogPhase::WarmupCompleted)
                 }
                 Ok(()) if warmup.is_expired(Instant::now()) => {
-                    tracing::warn!("Exit Region Direct QUIC Warm Up reached its bounded rehearsal window without completing; continuing with Direct verification");
+                    tracing::warn!(
+                        "Exit Region Direct QUIC Warm Up reached its bounded rehearsal window without completing; continuing with Direct verification"
+                    );
                     Some(RegionHandoffLogPhase::WarmupTimedOut)
                 }
                 Ok(()) => None,
@@ -1299,7 +1299,9 @@ async fn drive_h3_actor(
             }
         }
         if !direct_relay_started
-            && region_handoff.as_ref().is_some_and(RegionHandoff::is_started)
+            && region_handoff
+                .as_ref()
+                .is_some_and(RegionHandoff::is_started)
             && direct_warmup.is_none()
         {
             if let Some(relay) = region_relay.as_ref() {
@@ -1524,12 +1526,15 @@ async fn drive_h3_actor(
                             RegionHandoffLogPhase::WarmupFailed,
                             started_at,
                         );
-                        tracing::warn!("Exit Region: Direct QUIC Warm Up unavailable; proceeding to the ordinary Direct path challenge and stability verification");
+                        tracing::warn!(
+                            "Exit Region: Direct QUIC Warm Up unavailable; proceeding to the ordinary Direct path challenge and stability verification"
+                        );
                     }
                 }
 
                 if direct_relay_started
-                    && let Some(handoff) = region_handoff.as_mut().filter(|state| state.is_active()) {
+                    && let Some(handoff) = region_handoff.as_mut().filter(|state| state.is_active())
+                {
                     let now = Instant::now();
                     if handoff.deadline.is_some_and(|deadline| now >= deadline)
                         && !handoff.is_stable(now)

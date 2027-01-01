@@ -198,7 +198,7 @@ class ApkPackagingTests(unittest.TestCase):
         for invalid, expected in ((MANIFEST, clone), (missing, original), (duplicate, original)):
             with self.subTest(expected=expected), self.assertRaisesRegex(ValueError, "package="):
                 verify_manifest(invalid, 26002, expected)
-        for invalid in ("", "io.github", "io..github.app", "9io.github.app"):
+        for invalid in ("", "io", "io..github.app", "9io.github.app"):
             with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "valid Android"):
                 verify_manifest(MANIFEST, 26002, invalid)
 
@@ -232,7 +232,7 @@ class ApkPackagingTests(unittest.TestCase):
             ),
             26002,
         )
-        version_line = MANIFEST.splitlines()[1] + "\n"
+        version_line = next(line for line in MANIFEST.splitlines() if "versionCode" in line) + "\n"
         for invalid in (
             MANIFEST.replace(version_line, ""),
             MANIFEST.replace("0x6592", "0x7ea"),  # Old Flutter ARM64 code 2026.

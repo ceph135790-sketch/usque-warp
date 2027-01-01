@@ -1518,18 +1518,23 @@ async fn drive_h3_actor(
                             if let Some(handoff) =
                                 region_handoff.as_mut().filter(|state| state.is_active())
                             {
-                                let matching_probe_response = match (
-                                    request_stream_id,
-                                    handoff.probe.as_ref(),
-                                ) {
-                                    (Some(stream_id), Some(probe)) => {
-                                        drain_region_handoff_datagrams(
-                                            &mut connection,
-                                            stream_id,
-                                            probe,
-                                        )?
+                                // Only drain datagrams when this ingress
+                                // supplied a packet that quiche actually
+                                // accepted. This keeps the response correlated
+                                // with the ingress being classified.
+                                let matching_probe_response = if quic_accepted {
+                                    match (request_stream_id, handoff.probe.as_ref()) {
+                                        (Some(stream_id), Some(probe)) => {
+                                            drain_region_handoff_datagrams(
+                                                &mut connection,
+                                                stream_id,
+                                                probe,
+                                            )?
+                                        }
+                                        _ => false,
                                     }
-                                    _ => false,
+                                } else {
+                                    false
                                 };
 
                                 if receive_path == UdpReceivePath::Direct {
@@ -2644,19 +2649,21 @@ fn receive_quic_datagram_observed(
     let queued_before = connection.dgram_recv_queue_len();
     let received_before = connection.stats().dgram_recv;
     let info = quiche::RecvInfo { from, to };
-    match connection.recv(datagram, info) {
-        Ok(_) => {
-            let received = connection
-                .stats()
-                .dgram_recv
-                .saturating_sub(received_before);
-            Ok((inbound_queue_overflow(queued_before, received), true))
+    let accepted = match connection.recv(datagram, info) {
+        Ok(_) => true,
+        Err(quiche::Error::Done) => false,
+        Err(error) => {
+            return Err(TransportError::Http3(format!(
+                "receive QUIC packet: {error:?}"
+            )));
         }
-        Err(quiche::Error::Done) => Ok((0, false)),
-        Err(error) => Err(TransportError::Http3(format!(
-            "receive QUIC packet: {error:?}"
-        ))),
-    }
+    };
+    // Preserve the original overflow accounting even when quiche reports Done.
+    let received = connection
+        .stats()
+        .dgram_recv
+        .saturating_sub(received_before);
+    Ok((inbound_queue_overflow(queued_before, received), accepted))
 }
 
 fn inbound_queue_overflow(queued_before: usize, received: usize) -> usize {

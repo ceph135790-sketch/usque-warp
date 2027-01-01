@@ -3395,12 +3395,14 @@ impl SocketProtector for AndroidSocketProtector {
                 environment.call_method(
                     &self.service,
                     jni_str!("recordNativeRegionHandoff"),
-                    jni_sig!("(Ljava/lang/String;JJJJJJJJJ)V"),
+                    jni_sig!("(Ljava/lang/String;JJJJJJJJJJJ)V"),
                     &[
                         JValue::Object(&phase),
                         JValue::Long(number(record.elapsed_ms)),
                         JValue::Long(number(record.timeout_ms)),
+                        JValue::Long(number(record.direct_udp_datagrams)),
                         JValue::Long(number(record.direct_quic_packets)),
+                        JValue::Long(number(record.direct_quic_rejected)),
                         JValue::Long(number(record.helper_quic_packets)),
                         JValue::Long(number(record.probe_packets_queued)),
                         JValue::Long(number(record.direct_ack_bytes)),

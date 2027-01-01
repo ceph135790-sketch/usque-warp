@@ -713,13 +713,21 @@ async fn connect_h3_application(
         actor_cancellation.clone(),
     )));
 
+    // A regional startup includes the ordinary H3 handshake, the bounded
+    // helper-to-direct validation phase, and the optional manual-helper
+    // location observation performed before its relay is torn down.
+    let startup_timeout = if relay.is_some() {
+        CONNECT_TIMEOUT + REGION_HANDOFF_TIMEOUT + Duration::from_secs(3)
+    } else {
+        CONNECT_TIMEOUT
+    };
     let startup = tokio::select! {
         biased;
         _ = cancellation.cancelled() => {
             let _ = task.await;
             return Err(TransportError::TunnelClosed);
         }
-        result = timeout(CONNECT_TIMEOUT, startup_rx) => result,
+        result = timeout(startup_timeout, startup_rx) => result,
     };
     match startup {
         Ok(Ok(())) => Ok(H3Tunnel {

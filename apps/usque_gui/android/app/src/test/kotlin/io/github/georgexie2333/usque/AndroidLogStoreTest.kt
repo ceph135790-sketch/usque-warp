@@ -281,6 +281,10 @@ class AndroidLogStoreTest {
                 directQuicPackets = 3,
                 helperQuicPackets = 8,
                 probePacketsQueued = 2,
+                directAckBytes = 512,
+                directAckUpdates = 4,
+                directPtoCount = 1,
+                directProbeResponses = 3,
             )
             store.record(
                 AndroidLogStore.Event.REGION_HANDOFF_FAILED,
@@ -312,6 +316,10 @@ class AndroidLogStoreTest {
             assertEquals(3L, entries[0].getLong("direct_quic_packets"))
             assertEquals(8L, entries[0].getLong("helper_quic_packets"))
             assertEquals(2L, entries[0].getLong("probe_packets_queued"))
+            assertEquals(512L, entries[0].getLong("direct_ack_bytes"))
+            assertEquals(4L, entries[0].getLong("direct_ack_updates"))
+            assertEquals(1L, entries[0].getLong("direct_pto_count"))
+            assertEquals(3L, entries[0].getLong("direct_probe_responses"))
             assertEquals("REGION_HANDOFF_FAILED", entries[1].getString("event"))
             assertEquals("WARN", entries[1].getString("level"))
             assertEquals("failed", entries[1].getString("handoff_phase"))
@@ -326,6 +334,11 @@ class AndroidLogStoreTest {
                 )!!
             assertEquals(1L, hostile.health["omitted_line_count"])
             assertFalse(hostile.lines.contains("private-endpoint.example"))
+
+            val legacy = safe.lines.replace("probe_packets_queued", "probe_packets_sent")
+            val legacySnapshot =
+                AndroidLogStore.fromMap(mapOf("lines" to legacy, "health" to safe.health))!!
+            assertTrue(legacySnapshot.lines.contains("probe_packets_sent"))
         } finally {
             directory.deleteRecursively()
         }
@@ -347,8 +360,16 @@ class AndroidLogStoreTest {
                 phase = "connectingH3",
                 mode = "vpn",
                 transport = "h3",
-                handoffPhase = "direct_data_plane_confirmed",
-                handoffElapsedMs = 0,
+                handoffPhase = "direct_progress",
+                handoffElapsedMs = 2_500,
+                handoffTimeoutMs = 40_000,
+                directQuicPackets = 8,
+                helperQuicPackets = 21,
+                probePacketsQueued = 5,
+                directAckBytes = 1_024,
+                directAckUpdates = 9,
+                directPtoCount = 0,
+                directProbeResponses = 3,
             )
             store.record(
                 AndroidLogStore.Event.CONNECTION_FAILED,
@@ -362,7 +383,13 @@ class AndroidLogStoreTest {
             val textFile = textDirectory.resolve("connection-detail.txt")
             val readable = textFile.readText()
             assertTrue(readable.contains("REGION_HANDOFF_PHASE"))
-            assertTrue(readable.contains("handoff_phase=direct_data_plane_confirmed"))
+            assertTrue(readable.contains("handoff_phase=direct_progress"))
+            assertTrue(readable.contains("direct_quic_packets=8"))
+            assertTrue(readable.contains("probe_packets_queued=5"))
+            assertTrue(readable.contains("direct_ack_bytes=1024"))
+            assertTrue(readable.contains("direct_ack_updates=9"))
+            assertTrue(readable.contains("direct_pto_count=0"))
+            assertTrue(readable.contains("direct_probe_responses=3"))
             assertTrue(readable.contains("CONNECTION_FAILED"))
             assertTrue(readable.contains("error_code=ANDROID_RUNTIME_FAILED"))
             assertFalse(readable.contains("private-token"))

@@ -94,8 +94,16 @@ const CAPSULE_PROTOCOL_HEADER: &[u8] = b"capsule-protocol";
 const CAPSULE_PROTOCOL_VALUE: &[u8] = b"?1";
 const CONNECTION_ID_LENGTH: usize = 20;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
-const REGION_HANDOFF_TIMEOUT: Duration = Duration::from_secs(10);
+const REGION_HANDOFF_TIMEOUT: Duration = Duration::from_secs(40);
 const REGION_HANDOFF_PROBE_INTERVAL: Duration = Duration::from_millis(450);
+const REGION_HANDOFF_STABILITY_WINDOW: Duration = Duration::from_secs(30);
+const REGION_HANDOFF_ACK_FRESHNESS: Duration = Duration::from_secs(3);
+const REGION_HANDOFF_MIN_DIRECT_QUIC_PACKETS: u64 = 8;
+const REGION_HANDOFF_MIN_DIRECT_PROBE_RESPONSES: u64 = 3;
+const REGION_HANDOFF_MIN_DIRECT_ACK_BYTES: u64 = 256;
+const REGION_HANDOFF_MIN_DIRECT_ACK_UPDATES: u64 = 3;
+const REGION_HANDOFF_MIN_STABILITY_SAMPLES: u32 = 20;
+const REGION_HANDOFF_PROGRESS_LOG_INTERVAL: Duration = Duration::from_secs(2);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
 const MAX_IDLE_TIMEOUT_MS: u64 = 90_000;
 const DATAGRAM_SEND_QUEUE_CAPACITY: usize = 1_024;
@@ -1247,7 +1255,7 @@ async fn drive_h3_actor(
                 if let Some(handoff) = region_handoff.as_mut().filter(|state| state.is_active()) {
                     let now = Instant::now();
                     if handoff.deadline.is_some_and(|deadline| now >= deadline)
-                        && !(handoff.direct_quic_packets > 0 && handoff.direct_datagram_confirmed)
+                        && !handoff.is_stable(now)
                     {
                         publish_region_handoff_log(
                             region_handoff_logger.as_ref(),
@@ -1257,6 +1265,10 @@ async fn drive_h3_actor(
                         );
                         tracing::error!(
                             direct_quic_packets = handoff.direct_quic_packets,
+                            direct_probe_responses = handoff.direct_probe_responses,
+                            direct_ack_bytes = handoff.direct_ack_bytes,
+                            direct_ack_updates = handoff.direct_ack_updates,
+                            direct_pto_count = handoff.direct_pto_count.unwrap_or_default(),
                             helper_quic_packets = handoff.helper_quic_packets,
                             probe_packets_sent = handoff.probes_sent,
                             probe_family = handoff
@@ -1267,9 +1279,7 @@ async fn drive_h3_actor(
                             assignments_advertised = control.state.assignments_advertised,
                             "Exit Region handoff failed: direct CONNECT-IP data-plane validation timed out; helper was not closed"
                         );
-                        return Err(TransportError::Http3(
-                            "Exit Region helper-to-direct handoff timed out before direct CONNECT-IP validation".into()
-                        ));
+                        return Err(crate::exit_region::RegionError::HelperUnavailable.into());
                     }
 
                     if handoff.probe.is_none()
@@ -1346,7 +1356,13 @@ async fn drive_h3_actor(
                         handoff.next_probe_at = Some(now + REGION_HANDOFF_PROBE_INTERVAL);
                     }
 
-                    if handoff.direct_quic_packets > 0 && handoff.direct_datagram_confirmed {
+                    if handoff.is_stable(now) {
+                        publish_region_handoff_log(
+                            region_handoff_logger.as_ref(),
+                            handoff,
+                            RegionHandoffLogPhase::DirectStable,
+                            now,
+                        );
                         let relay = region_relay
                             .take()
                             .expect("an active region handoff retains its helper");
@@ -1360,8 +1376,15 @@ async fn drive_h3_actor(
                         );
                         tracing::info!(
                             direct_quic_packets = handoff.direct_quic_packets,
+                            direct_probe_responses = handoff.direct_probe_responses,
+                            direct_ack_bytes = handoff.direct_ack_bytes,
+                            direct_ack_updates = handoff.direct_ack_updates,
+                            direct_pto_count = handoff.direct_pto_count.unwrap_or_default(),
+                            stable_ms = handoff.stability_started_at.map_or(0, |started| {
+                                now.saturating_duration_since(started).as_millis() as u64
+                            }),
                             probe_packets_sent = handoff.probes_sent,
-                            "Exit Region handoff: direct QUIC ingress and CONNECT-IP DNS response confirmed; helper closed"
+                            "Exit Region handoff: Direct path passed the sustained ACK/PTO stability window; helper closed"
                         );
                     }
                 }
@@ -1508,6 +1531,7 @@ async fn drive_h3_actor(
                             let source = datagram.source;
                             let destination = datagram.destination;
                             let receive_path = datagram.path;
+                            let acked_bytes_before = connection.stats().acked_bytes;
                             let (dropped, quic_accepted) = receive_and_drain_quic_datagram_observed(
                                 &mut connection,
                                 datagram.payload_mut(),
@@ -1516,6 +1540,10 @@ async fn drive_h3_actor(
                                 &incoming_tx,
                                 &mut incoming_batch,
                             )?;
+                            let acked_bytes_delta = connection
+                                .stats()
+                                .acked_bytes
+                                .saturating_sub(acked_bytes_before);
                             if let Some(handoff) =
                                 region_handoff.as_mut().filter(|state| state.is_active())
                             {
@@ -1554,17 +1582,32 @@ async fn drive_h3_actor(
                                                 Instant::now(),
                                             );
                                         }
+                                        let receive_at = Instant::now();
+                                        if acked_bytes_delta > 0 {
+                                            handoff.record_direct_ack_progress(acked_bytes_delta, receive_at);
+                                        }
                                         if matching_probe_response {
-                                            handoff.direct_datagram_confirmed = true;
+                                            let probe_family = handoff.probe.as_ref()
+                                                .map_or("unknown", |probe| probe.family());
+                                            handoff.direct_probe_responses =
+                                                handoff.direct_probe_responses.saturating_add(1);
+                                            // Every accepted response closes one unique transaction.
+                                            // The next probe gets a new DNS ID and UDP source port.
+                                            handoff.probe = None;
+                                            handoff.next_probe_at =
+                                                Some(receive_at + REGION_HANDOFF_PROBE_INTERVAL);
                                             publish_region_handoff_log(
                                                 region_handoff_logger.as_ref(),
                                                 handoff,
                                                 RegionHandoffLogPhase::DirectDataPlaneConfirmed,
-                                                Instant::now(),
+                                                receive_at,
                                             );
                                             tracing::info!(
-                                                probe_family = handoff.probe.as_ref().map_or("unknown", |probe| probe.family()),
-                                                "Exit Region handoff: matching CONNECT-IP DNS response received through the direct UDP socket"
+                                                probe_family,
+                                                direct_probe_responses = handoff.direct_probe_responses,
+                                                direct_ack_bytes = handoff.direct_ack_bytes,
+                                                direct_ack_updates = handoff.direct_ack_updates,
+                                                "Exit Region handoff: unique CONNECT-IP DNS response received through Direct"
                                             );
                                         }
                                     } else if matching_probe_response {
@@ -1678,6 +1721,22 @@ async fn drive_h3_actor(
                 }
             }
             _ = quality_tick.tick(), if connection.is_established() => {
+                let quality_now = Instant::now();
+                if let Some(handoff) = region_handoff.as_mut().filter(|state| state.is_active()) {
+                    if let Some(path) = connection.path_stats().find(|path| path.active) {
+                        handoff.observe_direct_path(path.total_pto_count, quality_now);
+                    }
+                    if handoff.direct_quic_packets > 0
+                        && handoff.should_log_progress(quality_now)
+                    {
+                        publish_region_handoff_log(
+                            region_handoff_logger.as_ref(),
+                            handoff,
+                            RegionHandoffLogPhase::DirectProgress,
+                            quality_now,
+                        );
+                    }
+                }
                 if ready && let Some(path) = connection.path_stats().find(|path| path.active)
                     && liveness.stalled(
                         (path.local_addr, path.peer_addr),
@@ -1844,6 +1903,10 @@ fn publish_region_handoff_log(
         direct_quic_packets: handoff.direct_quic_packets,
         helper_quic_packets: handoff.helper_quic_packets,
         probe_packets_sent: u64::from(handoff.probes_sent),
+        direct_ack_bytes: handoff.direct_ack_bytes,
+        direct_ack_updates: handoff.direct_ack_updates,
+        direct_pto_count: handoff.direct_pto_count.unwrap_or_default(),
+        direct_probe_responses: handoff.direct_probe_responses,
     });
 }
 
@@ -1856,8 +1919,128 @@ struct RegionHandoff {
     probes_sent: u8,
     direct_quic_packets: u64,
     helper_quic_packets: u64,
-    direct_datagram_confirmed: bool,
+    direct_probe_responses: u64,
+    direct_ack_bytes: u64,
+    direct_ack_updates: u64,
+    direct_pto_count: Option<u64>,
+    last_direct_ack_at: Option<Instant>,
+    stability_started_at: Option<Instant>,
+    last_stability_sample_at: Option<Instant>,
+    stability_samples: u32,
+    last_progress_log_at: Option<Instant>,
     completed: bool,
+}
+
+impl RegionHandoff {
+    fn start(&mut self, now: Instant) {
+        if self.started_at.is_some() {
+            return;
+        }
+        self.started_at = Some(now);
+        self.deadline = Some(now + REGION_HANDOFF_TIMEOUT);
+        self.next_probe_at = Some(now);
+    }
+
+    fn is_started(&self) -> bool {
+        self.started_at.is_some()
+    }
+
+    fn is_active(&self) -> bool {
+        self.started_at.is_some() && !self.completed
+    }
+
+    fn has_minimum_direct_evidence(&self) -> bool {
+        self.direct_quic_packets >= REGION_HANDOFF_MIN_DIRECT_QUIC_PACKETS
+            && self.direct_probe_responses >= REGION_HANDOFF_MIN_DIRECT_PROBE_RESPONSES
+            && self.direct_ack_bytes >= REGION_HANDOFF_MIN_DIRECT_ACK_BYTES
+            && self.direct_ack_updates >= REGION_HANDOFF_MIN_DIRECT_ACK_UPDATES
+    }
+
+    fn record_direct_ack_progress(&mut self, bytes: u64, now: Instant) {
+        if bytes == 0 {
+            return;
+        }
+        self.direct_ack_bytes = self.direct_ack_bytes.saturating_add(bytes);
+        self.direct_ack_updates = self.direct_ack_updates.saturating_add(1);
+        self.last_direct_ack_at = Some(now);
+    }
+
+    fn reset_stability(&mut self) {
+        self.stability_started_at = None;
+        self.last_stability_sample_at = None;
+        self.stability_samples = 0;
+    }
+
+    fn observe_direct_path(&mut self, pto_count: u64, now: Instant) {
+        let pto_increased = self.direct_pto_count.is_some_and(|previous| pto_count > previous);
+        self.direct_pto_count = Some(pto_count);
+        if pto_increased || pto_count > 2 {
+            self.reset_stability();
+        }
+        if !self.has_minimum_direct_evidence()
+            || pto_count > 2
+            || !self.last_direct_ack_at.is_some_and(|last| {
+                now.saturating_duration_since(last) <= REGION_HANDOFF_ACK_FRESHNESS
+            })
+        {
+            self.reset_stability();
+            return;
+        }
+        match self.stability_started_at {
+            Some(started) => {
+                if self.last_stability_sample_at.is_none_or(|last| {
+                    now.saturating_duration_since(last) >= QUALITY_SAMPLE_INTERVAL
+                }) {
+                    self.stability_samples = self.stability_samples.saturating_add(1);
+                    self.last_stability_sample_at = Some(now);
+                }
+                if now.saturating_duration_since(started) >= REGION_HANDOFF_STABILITY_WINDOW
+                    && self.stability_samples >= REGION_HANDOFF_MIN_STABILITY_SAMPLES
+                {
+                    // Stable state is derived by is_stable(); no latch can outlive
+                    // later ACK loss or a path PTO increase.
+                }
+            }
+            None => {
+                self.stability_started_at = Some(now);
+                self.last_stability_sample_at = Some(now);
+                self.stability_samples = 1;
+            }
+        }
+    }
+
+    fn is_stable(&self, now: Instant) -> bool {
+        self.has_minimum_direct_evidence()
+            && self.direct_pto_count.is_some_and(|count| count <= 2)
+            && self.last_direct_ack_at.is_some_and(|last| {
+                now.saturating_duration_since(last) <= REGION_HANDOFF_ACK_FRESHNESS
+            })
+            && self.stability_started_at.is_some_and(|started| {
+                now.saturating_duration_since(started) >= REGION_HANDOFF_STABILITY_WINDOW
+            })
+            && self.stability_samples >= REGION_HANDOFF_MIN_STABILITY_SAMPLES
+    }
+
+    fn should_log_progress(&mut self, now: Instant) -> bool {
+        if self.last_progress_log_at.is_some_and(|last| {
+            now.saturating_duration_since(last) < REGION_HANDOFF_PROGRESS_LOG_INTERVAL
+        }) {
+            return false;
+        }
+        self.last_progress_log_at = Some(now);
+        true
+    }
+
+    fn next_wakeup(&self) -> Option<Instant> {
+        if !self.is_active() {
+            return None;
+        }
+        let deadline = self.deadline?;
+        Some(
+            self.next_probe_at
+                .map_or(deadline, |probe| probe.min(deadline)),
+        )
+    }
 }
 
 impl RegionHandoff {

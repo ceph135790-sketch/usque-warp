@@ -81,6 +81,7 @@ class UsqueVpnService : VpnService() {
         private val REGION_HANDOFF_LOG_PHASES =
             setOf(
                 "connect_ip_accepted",
+                "helper_pinned",
                 "direct_started",
                 "probe_created",
                 "probe_sent",

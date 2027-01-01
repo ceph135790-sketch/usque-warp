@@ -4,9 +4,8 @@ use std::net::SocketAddr;
 use tokio::net::UdpSocket;
 
 use super::{
-    ReceiveDrainBudget, ReceivedDatagram, RecvBatch, SendDatagram, UdpReceivePath,
-    UDP_ACTOR_DRAIN_LIMIT,
-    is_message_too_long, receive_pool_exhausted_error,
+    ReceiveDrainBudget, ReceivedDatagram, RecvBatch, SendDatagram, UDP_ACTOR_DRAIN_LIMIT,
+    UdpReceivePath, is_message_too_long, receive_pool_exhausted_error,
 };
 use crate::network_quality::NetworkQualityTelemetry;
 

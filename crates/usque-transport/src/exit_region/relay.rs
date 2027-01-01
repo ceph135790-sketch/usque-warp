@@ -1,22 +1,23 @@
-//! Temporary datagram I/O for the initial QUIC path. The real, authorized
-//! socket is already bound. No loopback listener, fake peer or generation.
+//! Temporary HTTP/2 packet carrier for the initial QUIC path.
+/// The original, authorized UDP socket remains bound for the later handoff.
 use super::*;
 use crate::internal_network::InternalUdp;
 use crate::proxy_exit::ProxyDialer;
-use crate::tcp::{DialError, TcpStream, TcpTarget};
+use crate::tcp::{DialError, FlowClass, TcpDialer, TcpStream, TcpTarget};
 use bytes::Bytes;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use tokio::io::AsyncReadExt;
 use tokio::sync::{Mutex, RwLock};
+use tokio_util::sync::CancellationToken;
 
 /// WireGuard helper routes must cover the concrete WARP peer before the
-/// first datagram. This check also covers automatic and DNS-derived endpoints.
+/// first TCP carrier connection. This check also covers DNS-derived endpoints.
 type AllowsPeer = Box<dyn Fn(std::net::IpAddr) -> bool + Send + Sync>;
 
 pub(crate) enum Helper {
     Tunnel(Box<InternalNetwork>, Option<AllowsPeer>),
-    Socks(Arc<ProxyDialer>),
+    Proxy(Arc<ProxyDialer>),
 }
 
 impl Helper {
@@ -35,7 +36,7 @@ impl Helper {
 }
 
 /// Shared by endpoint candidates of one helper. The observation must go
-/// through this helper before any of its accepted paths switch to local UDP.
+/// through this helper before any accepted path is switched to local UDP.
 pub(crate) struct Setup {
     helper: Helper,
     observation: Option<Arc<ManualObservation>>,
@@ -64,7 +65,6 @@ impl Setup {
     ) -> Option<String> {
         let check = self.observation.as_ref()?;
         check.accepted.notified().await;
-        // Reserve time for switching and proving the actual WARP path.
         let budget = deadline
             .saturating_duration_since(Instant::now())
             .saturating_sub(Duration::from_secs(8))
@@ -102,33 +102,61 @@ impl Setup {
     pub(crate) async fn open(
         &self,
         peer: SocketAddr,
+        sni: &str,
+        identity: &MasqueTlsIdentity,
         cancel: &CancellationToken,
     ) -> Result<Arc<Relay>, TransportError> {
-        let deadline = Instant::now() + Duration::from_secs(8);
+        let deadline = Instant::now() + Duration::from_secs(12);
         let work = async {
-            let (udp, control) = match &self.helper {
-                Helper::Tunnel(net, _) => {
+            let tcp: TcpStream = match &self.helper {
+                Helper::Tunnel(network, _) => {
                     if !self.permits(peer) {
-                        return Err(DialError::InvalidTarget);
+                        return Err(RegionError::HelperUnavailable.into());
                     }
-                    (net.bind_protocol_udp(peer, cancel).await?, None)
+                    network
+                        .connect_carrier(peer, cancel, deadline)
+                        .await
+                        .map_err(|_| TransportError::from(RegionError::HelperUnavailable))?
                 }
-                Helper::Socks(proxy) => {
-                    let (mut control, server) = proxy.control_server(deadline, cancel).await?;
-                    proxy.authenticate(&mut control, deadline, cancel).await?;
-                    let request = TcpTarget::address(SocketAddr::from(([0; 4], 0)));
-                    let (host, port) =
-                        crate::proxy_exit::socks_command(&mut control, 3, &request).await?;
-                    let address =
-                        super::direct::relay_address(&proxy.network, server, &host, port, cancel)
-                            .await?;
-                    let udp = proxy.network.bind_protocol_udp(address, cancel).await?;
-                    (udp, Some(Mutex::new(control)))
-                }
+                Helper::Proxy(proxy) => proxy
+                    .connect(
+                        TcpTarget::address(peer),
+                        deadline,
+                        cancel,
+                        FlowClass::TunnelCarrier,
+                    )
+                    .await
+                    .map_err(|_| TransportError::from(RegionError::HelperUnavailable))?,
             };
-            Ok::<_, DialError>(Arc::new(Relay {
+            let tunnel = crate::h2::connect_h2_over_helper(
                 peer,
-                channel: RwLock::new(Some(Channel { udp, control })),
+                sni,
+                identity,
+                tcp,
+                cancel,
+            )
+            .await?;
+            let local_ip = if peer.is_ipv4() {
+                IpAddr::V4(identity.assigned_ipv4)
+            } else {
+                IpAddr::V6(identity.assigned_ipv6)
+            };
+            if local_ip.is_unspecified() {
+                let _ = tunnel.shutdown().await;
+                return Err(RegionError::HelperUnavailable.into());
+            }
+            let local = SocketAddr::new(local_ip, crate::port_allocator::next_udp_port());
+            let (send, receive, driver, _control) = tunnel.into_parts();
+            let carrier = H2Carrier {
+                send: Mutex::new(send),
+                receive: Mutex::new(receive),
+                driver: Some(driver),
+                local,
+                peer,
+            };
+            Ok::<_, TransportError>(Arc::new(Relay {
+                peer,
+                channel: RwLock::new(Some(Channel::H2(carrier))),
                 observation: self.observation.clone(),
                 direct_started: CancellationToken::new(),
                 switched: CancellationToken::new(),
@@ -139,51 +167,266 @@ impl Setup {
             _ = cancel.cancelled() => Err(TransportError::TunnelClosed),
             result = tokio::time::timeout_at(deadline, work) => match result {
                 Err(_) => Err(RegionError::HelperUnavailable.into()),
-                Ok(Ok(relay)) => Ok(relay),
-                Ok(Err(DialError::Rejected(407))) => Err(RegionError::HelperRejected.into()),
-                Ok(Err(_)) => Err(RegionError::HelperUnavailable.into()),
+                Ok(result) => result,
             },
         }
     }
 }
 
-struct Channel {
-    udp: InternalUdp,
-    control: Option<Mutex<TcpStream>>,
+enum Channel {
+    /// Retained for compatibility with the earlier SOCKS5-UDP relay and tests.
+    Datagram {
+        udp: InternalUdp,
+        control: Option<Mutex<TcpStream>>,
+    },
+    H2(H2Carrier),
 }
 
 impl Channel {
     async fn send(&self, peer: SocketAddr, payload: &[u8]) -> Result<(), DialError> {
-        let packet = if self.control.is_some() {
-            crate::proxy_udp::encode_datagram(
-                &TcpTarget::address(peer),
-                payload,
-                crate::chain_udp::MAX_PAYLOAD,
-            )?
-            .into()
-        } else {
-            Bytes::copy_from_slice(payload)
-        };
-        self.udp.send_owned(packet).await
-    }
-
-    async fn receive(&self, peer: SocketAddr) -> Result<Bytes, DialError> {
-        let Some(control) = &self.control else {
-            return self.udp.recv().await;
-        };
-        let mut control = control.lock().await;
-        loop {
-            let data = tokio::select! {
-                biased;
-                _ = control.read_u8() => return Err(DialError::Closed),
-                result = self.udp.recv() => result?,
-            };
-            let (source, data) = crate::proxy_udp::decode(data)?;
-            if source.socket_address() == Some(peer) {
-                return Ok(data);
+        match self {
+            Self::Datagram { udp, control } => {
+                let packet = if control.is_some() {
+                    crate::proxy_udp::encode_datagram(
+                        &TcpTarget::address(peer),
+                        payload,
+                        crate::chain_udp::MAX_PAYLOAD,
+                    )?.into()
+                } else {
+                    Bytes::copy_from_slice(payload)
+                };
+                udp.send_owned(packet).await
+            }
+            Self::H2(carrier) => {
+                let packet = encode_udp_ip_packet(carrier.local, carrier.peer, payload)?;
+                carrier
+                    .send
+                    .lock()
+                    .await
+                    .send_packet(&packet)
+                    .await
+                    .map_err(|_| DialError::Closed)
             }
         }
     }
+
+    async fn receive(&self, peer: SocketAddr) -> Result<Bytes, DialError> {
+        match self {
+            Self::Datagram { udp, control: None } => udp.recv().await,
+            Self::Datagram { udp, control: Some(control) } => {
+                let mut control = control.lock().await;
+                loop {
+                    let data = tokio::select! {
+                        biased;
+                        _ = control.read_u8() => return Err(DialError::Closed),
+                        result = udp.recv() => result?,
+                    };
+                    let (source, data) = crate::proxy_udp::decode(data)?;
+                    if source.socket_address() == Some(peer) {
+                        return Ok(data);
+                    }
+                }
+            }
+            Self::H2(carrier) => {
+                loop {
+                    let packet = carrier
+                        .receive
+                        .lock()
+                        .await
+                        .receive_packet()
+                        .await
+                        .map_err(|_| DialError::Closed)?;
+                    if let Some(payload) =
+                        decode_udp_ip_packet(&packet, carrier.local, carrier.peer)
+                    {
+                        return Ok(payload);
+                    }
+                }
+            }
+        }
+    }
+
+    async fn shutdown(&mut self) {
+        match self {
+            Self::Datagram { udp, .. } => udp.shutdown().await,
+            Self::H2(carrier) => {
+                if let Some(driver) = carrier.driver.take() {
+                    driver.abort();
+                    let _ = driver.wait().await;
+                }
+            }
+        }
+    }
+}
+
+struct H2Carrier {
+    send: Mutex<crate::h2::H2SendHalf>,
+    receive: Mutex<crate::h2::H2ReceiveHalf>,
+    driver: Option<crate::h2::H2Driver>,
+    local: SocketAddr,
+    peer: SocketAddr,
+}
+
+/// Minimal IPv4/IPv6 + UDP packet wrapper for the CONNECT-IP carrier.
+fn encode_udp_ip_packet(local: SocketAddr, peer: SocketAddr, payload: &[u8]) -> Result<Bytes, DialError> {
+    if local.is_ipv4() != peer.is_ipv4() || payload.len() > u16::MAX as usize - 48 {
+        return Err(DialError::InvalidTarget);
+    }
+    let udp_len = 8 + payload.len();
+    let mut udp = vec![0u8; udp_len];
+    udp[0..2].copy_from_slice(&local.port().to_be_bytes());
+    udp[2..4].copy_from_slice(&peer.port().to_be_bytes());
+    udp[4..6].copy_from_slice(&(udp_len as u16).to_be_bytes());
+    udp[8..].copy_from_slice(payload);
+
+    if local.is_ipv4() {
+        let (IpAddr::V4(source), IpAddr::V4(destination)) = (local.ip(), peer.ip()) else {
+            return Err(DialError::InvalidTarget);
+        };
+        let mut pseudo = Vec::with_capacity(12 + udp_len);
+        pseudo.extend_from_slice(&source.octets());
+        pseudo.extend_from_slice(&destination.octets());
+        pseudo.extend_from_slice(&[0, 17]);
+        pseudo.extend_from_slice(&(udp_len as u16).to_be_bytes());
+        pseudo.extend_from_slice(&udp);
+        let checksum = internet_checksum(&pseudo);
+        udp[6..8].copy_from_slice(&(if checksum == 0 { 0xffff } else { checksum }).to_be_bytes());
+
+        let total_len = 20 + udp_len;
+        let mut packet = vec![0u8; total_len];
+        packet[0] = 0x45;
+        packet[2..4].copy_from_slice(&(total_len as u16).to_be_bytes());
+        packet[8] = 64;
+        packet[9] = 17;
+        packet[12..16].copy_from_slice(&source.octets());
+        packet[16..20].copy_from_slice(&destination.octets());
+        let header_checksum = internet_checksum(&packet[..20]);
+        packet[10..12].copy_from_slice(&header_checksum.to_be_bytes());
+        packet[20..].copy_from_slice(&udp);
+        Ok(Bytes::from(packet))
+    } else {
+        let (IpAddr::V6(source), IpAddr::V6(destination)) = (local.ip(), peer.ip()) else {
+            return Err(DialError::InvalidTarget);
+        };
+        let mut pseudo = Vec::with_capacity(40 + udp_len);
+        pseudo.extend_from_slice(&source.octets());
+        pseudo.extend_from_slice(&destination.octets());
+        pseudo.extend_from_slice(&(udp_len as u32).to_be_bytes());
+        pseudo.extend_from_slice(&[0, 0, 0, 17]);
+        pseudo.extend_from_slice(&udp);
+        let checksum = internet_checksum(&pseudo);
+        udp[6..8].copy_from_slice(&(if checksum == 0 { 0xffff } else { checksum }).to_be_bytes());
+
+        let mut packet = vec![0u8; 40 + udp_len];
+        packet[0] = 0x60;
+        packet[4..6].copy_from_slice(&(udp_len as u16).to_be_bytes());
+        packet[6] = 17;
+        packet[7] = 64;
+        packet[8..24].copy_from_slice(&source.octets());
+        packet[24..40].copy_from_slice(&destination.octets());
+        packet[40..].copy_from_slice(&udp);
+        Ok(Bytes::from(packet))
+    }
+}
+
+fn decode_udp_ip_packet(packet: &[u8], local: SocketAddr, peer: SocketAddr) -> Option<Bytes> {
+    if local.is_ipv4() != peer.is_ipv4() || packet.is_empty() {
+        return None;
+    }
+    let (ip_offset, udp_len) = match packet[0] >> 4 {
+        4 => {
+            if !local.is_ipv4() || packet.len() < 28 {
+                return None;
+            }
+            let ihl = usize::from(packet[0] & 0x0f) * 4;
+            let total = usize::from(u16::from_be_bytes([packet[2], packet[3]]));
+            let (IpAddr::V4(source), IpAddr::V4(destination)) = (peer.ip(), local.ip()) else {
+                return None;
+            };
+            if ihl != 20
+                || total != packet.len()
+                || packet[9] != 17
+                || u16::from_be_bytes([packet[6], packet[7]]) & 0x3fff != 0
+                || packet[12..16] != source.octets()
+                || packet[16..20] != destination.octets()
+                || internet_checksum(&packet[..20]) != 0
+            {
+                return None;
+            }
+            (20, total - 20)
+        }
+        6 => {
+            if local.is_ipv4() || packet.len() < 48 {
+                return None;
+            }
+            let total = 40 + usize::from(u16::from_be_bytes([packet[4], packet[5]]));
+            let (IpAddr::V6(source), IpAddr::V6(destination)) = (peer.ip(), local.ip()) else {
+                return None;
+            };
+            if total != packet.len()
+                || packet[6] != 17
+                || packet[8..24] != source.octets()
+                || packet[24..40] != destination.octets()
+            {
+                return None;
+            }
+            (40, total - 40)
+        }
+        _ => return None,
+    };
+    if udp_len < 8 {
+        return None;
+    }
+    let udp = &packet[ip_offset..ip_offset + udp_len];
+    let length = usize::from(u16::from_be_bytes([udp[4], udp[5]]));
+    if length != udp_len
+        || u16::from_be_bytes([udp[0], udp[1]]) != peer.port()
+        || u16::from_be_bytes([udp[2], udp[3]]) != local.port()
+    {
+        return None;
+    }
+    let checksum = u16::from_be_bytes([udp[6], udp[7]]);
+    if local.is_ipv6() && checksum == 0 {
+        return None;
+    }
+    if checksum != 0 {
+        let mut pseudo = Vec::with_capacity(if local.is_ipv4() { 12 } else { 40 } + udp_len);
+        match (peer.ip(), local.ip()) {
+            (IpAddr::V4(source), IpAddr::V4(destination)) => {
+                pseudo.extend_from_slice(&source.octets());
+                pseudo.extend_from_slice(&destination.octets());
+                pseudo.extend_from_slice(&[0, 17]);
+                pseudo.extend_from_slice(&(udp_len as u16).to_be_bytes());
+            }
+            (IpAddr::V6(source), IpAddr::V6(destination)) => {
+                pseudo.extend_from_slice(&source.octets());
+                pseudo.extend_from_slice(&destination.octets());
+                pseudo.extend_from_slice(&(udp_len as u32).to_be_bytes());
+                pseudo.extend_from_slice(&[0, 0, 0, 17]);
+            }
+            _ => return None,
+        }
+        pseudo.extend_from_slice(udp);
+        if internet_checksum(&pseudo) != 0 {
+            return None;
+        }
+    }
+    Some(Bytes::copy_from_slice(&udp[8..]))
+}
+
+fn internet_checksum(data: &[u8]) -> u16 {
+    let mut sum = 0u32;
+    let mut chunks = data.chunks_exact(2);
+    for chunk in &mut chunks {
+        sum += u32::from(u16::from_be_bytes([chunk[0], chunk[1]]));
+    }
+    if let Some(byte) = chunks.remainder().first() {
+        sum += u32::from(*byte) << 8;
+    }
+    while sum >> 16 != 0 {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    !(sum as u16)
 }
 
 pub(crate) struct Relay {
@@ -205,28 +448,24 @@ impl Relay {
         self.direct_started.is_cancelled()
     }
 
-    /// Await the one-way transition that wakes readers which were already
-    /// blocked on helper ingress when the main QUIC session goes Direct.
     pub(crate) async fn wait_for_direct_start(&self) {
         self.direct_started.cancelled().await;
     }
 
     /// Start transmitting the existing QUIC connection through the already
-    /// protected physical socket. Do not close the helper: its receive side
-    /// remains available while the direct path is being validated.
+    /// protected physical UDP socket. The H2 carrier remains active for ingress
+    /// until Direct path validation has completed.
     pub(crate) fn begin_direct(&self) {
         if !self.direct_started.is_cancelled() && !self.switched.is_cancelled() {
             tracing::info!(
                 peer_family = if self.peer.is_ipv4() { "ipv4" } else { "ipv6" },
                 peer_port = self.peer.port(),
-                "Exit Region handoff: switching main QUIC sends to the direct UDP socket; helper remains active"
+                "Exit Region handoff: switching main QUIC sends to the direct UDP socket; H2 helper carrier remains active"
             );
             self.direct_started.cancel();
         }
     }
 
-    /// Close the helper only after the direct QUIC and CONNECT-IP data paths
-    /// have both been validated by the H3 actor.
     pub(crate) async fn switch_to_local(
         &self,
         cancel: &CancellationToken,
@@ -240,16 +479,14 @@ impl Relay {
             }
         }
         self.begin_direct();
-        // Cancel in-flight helper receives before acquiring the write lock.
-        // This releases their read guards and lets us tear down the underlay.
         self.switched.cancel();
         let mut guard = self.channel.write().await;
         if let Some(mut old) = guard.take() {
-            old.udp.shutdown().await;
+            old.shutdown().await;
         }
         tracing::info!(
             peer_family = if self.peer.is_ipv4() { "ipv4" } else { "ipv6" },
-            "Exit Region handoff: helper underlay closed after direct data-plane validation"
+            "Exit Region handoff: temporary HTTP/2 helper carrier closed after direct data-plane validation"
         );
         Ok(())
     }
@@ -294,5 +531,41 @@ impl Relay {
             result = channel.receive(self.peer) =>
                 result.map(Some).map_err(|_| io::ErrorKind::BrokenPipe.into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod h2_packet_tests {
+    use super::*;
+
+    #[test]
+    fn ipv4_udp_packet_roundtrips_with_checksums() {
+        let local = SocketAddr::from(([10, 64, 0, 2], 51000));
+        let peer = SocketAddr::from(([162, 159, 192, 1], 443));
+        let payload = b"quic packet v4";
+        let packet = encode_udp_ip_packet(local, peer, payload).unwrap();
+        assert_eq!(decode_udp_ip_packet(&packet, local, peer).unwrap(), &payload[..]);
+        let mut corrupt = packet.to_vec();
+        *corrupt.last_mut().unwrap() ^= 1;
+        assert!(decode_udp_ip_packet(&corrupt, local, peer).is_none());
+    }
+
+    #[test]
+    fn ipv6_udp_packet_roundtrips_with_mandatory_checksum() {
+        let local = SocketAddr::from(("[2606:4700:110:8::1]", 51001));
+        let peer = SocketAddr::from(("[2606:4700:4700::1111]", 443));
+        let payload = b"quic packet v6";
+        let packet = encode_udp_ip_packet(local, peer, payload).unwrap();
+        assert_ne!(packet[46..48], [0, 0]);
+        assert_eq!(decode_udp_ip_packet(&packet, local, peer).unwrap(), &payload[..]);
+    }
+
+    #[test]
+    fn wrong_udp_tuple_is_never_delivered_to_quiche() {
+        let local = SocketAddr::from(([10, 64, 0, 2], 51000));
+        let peer = SocketAddr::from(([162, 159, 192, 1], 443));
+        let other = SocketAddr::from(([162, 159, 192, 2], 443));
+        let packet = encode_udp_ip_packet(local, peer, b"quic").unwrap();
+        assert!(decode_udp_ip_packet(&packet, local, other).is_none());
     }
 }

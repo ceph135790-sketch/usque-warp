@@ -46,6 +46,7 @@ use crate::network_quality::NetworkQualityTelemetry;
 use crate::packet_batch::{PacketBatch, PacketBatchResult};
 use crate::socket::{LeasedIo, SocketPrepareError, SocketProtector, noop_socket_protector};
 use crate::telemetry::{ConnectionAttemptTelemetry, ConnectionEventType};
+use crate::tcp::TcpStream;
 
 const CONNECT_URI: &str = "https://cloudflareaccess.com/";
 const H2_ALPN: &[u8] = b"\x02h2";
@@ -672,6 +673,57 @@ pub(crate) async fn connect_h2_with_cancellation(
     }
     let tls = LeasedIo::new(tls, egress_lease);
 
+    connect_h2_on_io(tls, attempt, cancellation).await
+}
+
+/// Opens a temporary Cloudflare HTTP/2 CONNECT-IP carrier over a TCP stream
+/// already routed through an Exit Region helper. The stream may be established
+/// by a VPN underlay, HTTP CONNECT, or SOCKS5 CONNECT. It carries packets for
+/// the existing HTTP/3 QUIC session; it does not create the main WARP session.
+pub(crate) async fn connect_h2_over_helper(
+    endpoint: SocketAddr,
+    sni: &str,
+    identity: &MasqueTlsIdentity,
+    tcp: TcpStream,
+    cancellation: &CancellationToken,
+) -> Result<H2Tunnel, TransportError> {
+    let (connector, pin_state) = tls_connector(identity)?;
+    let mut config = connector.configure()?.verify_hostname(false);
+    crate::tls_fingerprint::configure_h2_connection(&mut config, identity.tls_fingerprint)?;
+    let tls_result = tokio::select! {
+        biased;
+        _ = cancellation.cancelled() => return Err(TransportError::TunnelClosed),
+        result = timeout(CONNECT_TIMEOUT, tokio_boring::connect(config, sni, tcp)) => result,
+    };
+    let tls = match tls_result {
+        Ok(Ok(stream)) => stream,
+        Ok(Err(error)) => {
+            if pin_state.checked.load(Ordering::SeqCst)
+                && !pin_state.matched.load(Ordering::SeqCst)
+            {
+                return Err(TransportError::EndpointPinMismatch);
+            }
+            return Err(TransportError::TlsHandshake(error.to_string()));
+        }
+        Err(_) => return Err(TransportError::EndpointTimeout(endpoint)),
+    };
+    pin_state.verify_handshake(None)?;
+    if let Some(protocol) = tls.ssl().selected_alpn_protocol()
+        && protocol != b"h2"
+    {
+        return Err(TransportError::AlpnMismatch);
+    }
+    connect_h2_on_io(tls, None, cancellation).await
+}
+
+async fn connect_h2_on_io<T>(
+    tls: T,
+    attempt: Option<&ConnectionAttemptTelemetry>,
+    cancellation: &CancellationToken,
+) -> Result<H2Tunnel, TransportError>
+where
+    T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     let quality = attempt
         .map(ConnectionAttemptTelemetry::quality)
         .unwrap_or_default();
@@ -733,6 +785,7 @@ pub(crate) async fn connect_h2_with_cancellation(
     tunnel.attempt = attempt.cloned();
     Ok(tunnel)
 }
+
 
 static H2_PING_UNSUPPORTED_REPORTED: AtomicBool = AtomicBool::new(false);
 

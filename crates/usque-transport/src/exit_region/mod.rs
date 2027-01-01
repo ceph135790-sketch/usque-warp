@@ -311,6 +311,7 @@ fn manual_source(settings: &ExitRegionSettings) -> &'static str {
         Some(ChainSource::ProtonVpn) => "proton",
         Some(ChainSource::OpenvpnCustom) => "openvpn",
         Some(ChainSource::WireguardCustom) => "wireguard",
+        Some(ChainSource::HttpProxy) => "http",
         Some(ChainSource::Socks5Proxy) => "socks5",
         Some(_) => "",
     }
@@ -554,7 +555,14 @@ impl Attempt<'_> {
                 Arc::default(),
             )
             .map_err(|_| RegionError::HelperUnavailable)?;
-            return self.dial_target(Helper::Socks(proxy)).await;
+            proxy
+                .verify(self.deadline)
+                .await
+                .map_err(|error| match error {
+                    crate::tcp::DialError::Rejected(407) => RegionError::HelperRejected,
+                    _ => RegionError::HelperUnavailable,
+                })?;
+            return self.dial_target(Helper::Proxy(proxy)).await;
         }
         let (mut driver, tunnel, params) = Box::pin(crate::vpngate::GateDriver::start(
             &mut prepared,

@@ -347,7 +347,7 @@ class AndroidLogStoreTest {
                 phase = "connectingH3",
                 mode = "vpn",
                 transport = "h3",
-                handoffPhase = "helper_pinned",
+                handoffPhase = "direct_data_plane_confirmed",
                 handoffElapsedMs = 0,
             )
             store.record(

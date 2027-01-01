@@ -332,6 +332,50 @@ class AndroidLogStoreTest {
     }
 
     @Test
+    fun readableConnectionLogMirrorsRedactedEventsAndClearRemovesBothFiles() {
+        val parent = Files.createTempDirectory("usque-readable-log-test").toFile()
+        val directory = parent.resolve("json")
+        val textDirectory = parent.resolve("external/UsqueClone")
+        try {
+            val store = AndroidLogStore(
+                directory,
+                Executor(Runnable::run),
+                textDirectory = textDirectory,
+            )
+            store.record(
+                AndroidLogStore.Event.REGION_HANDOFF_PHASE,
+                phase = "connectingH3",
+                mode = "vpn",
+                transport = "h3",
+                handoffPhase = "helper_pinned",
+                handoffElapsedMs = 0,
+            )
+            store.record(
+                AndroidLogStore.Event.CONNECTION_FAILED,
+                phase = "error",
+                mode = "vpn",
+                transport = "h3",
+                errorType = "ANDROID_RUNTIME_FAILED",
+            )
+            store.capture().get()
+
+            val textFile = textDirectory.resolve("connection-detail.txt")
+            val readable = textFile.readText()
+            assertTrue(readable.contains("REGION_HANDOFF_PHASE"))
+            assertTrue(readable.contains("handoff_phase=helper_pinned"))
+            assertTrue(readable.contains("CONNECTION_FAILED"))
+            assertTrue(readable.contains("error_code=ANDROID_RUNTIME_FAILED"))
+            assertFalse(readable.contains("private-token"))
+
+            store.clear()
+            assertFalse(textFile.exists())
+            assertEquals("", store.capture().get().lines)
+        } finally {
+            parent.deleteRecursively()
+        }
+    }
+
+    @Test
     fun malformedOrUnknownLinesAreExcludedFromDiagnostics() {
         val directory = Files.createTempDirectory("usque-log-test").toFile()
         try {

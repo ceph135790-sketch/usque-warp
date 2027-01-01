@@ -144,6 +144,7 @@ impl Setup {
                 return Err(RegionError::HelperUnavailable.into());
             }
             let local = SocketAddr::new(local_ip, crate::port_allocator::next_udp_port());
+            tunnel.activate_network_quality();
             let (send, receive, driver, _control) = tunnel.into_parts();
             let carrier = H2Carrier {
                 send: Mutex::new(send),

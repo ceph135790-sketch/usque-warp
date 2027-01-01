@@ -1855,6 +1855,13 @@ impl TransportError {
         let mut failure = TransportFailure::new(code, stage);
         if let Self::ExitRegion(reason) = self {
             failure = failure.with_sanitized_detail(reason.to_string());
+            failure.retryable = matches!(
+                reason,
+                crate::exit_region::RegionError::DirectoryUnavailable
+                    | crate::exit_region::RegionError::HelperUnavailable
+                    | crate::exit_region::RegionError::Timeout
+            );
+            failure.fallback_allowed = false;
         }
         failure.transport = transport;
         failure.address_family = family;

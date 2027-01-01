@@ -8,7 +8,10 @@ use crate::{
 use serde::{Deserialize, Serialize};
 
 pub const MAX_NODES: usize = 5;
-pub const ROUND_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
+// A helper attempt can spend up to 75 seconds on CONNECT-IP, Direct
+// validation and the 30-second stability window. Three bounded attempts
+// must still fit when a single source is being retried.
+pub const ROUND_LIMIT: std::time::Duration = std::time::Duration::from_secs(225);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

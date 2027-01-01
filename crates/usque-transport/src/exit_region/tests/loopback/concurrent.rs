@@ -187,7 +187,7 @@ async fn the_first_of_three_migrations_wins_and_the_others_release_their_sockets
         winner.shutdown().await;
         assert_eq!(leases.live(), 0);
     };
-    tokio::time::timeout(Duration::from_secs(15), Box::pin(test))
+    tokio::time::timeout(Duration::from_secs(45), Box::pin(test))
         .await
         .unwrap();
 }

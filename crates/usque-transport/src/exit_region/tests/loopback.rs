@@ -508,7 +508,7 @@ async fn ipv6_h3_underlay_carries_target_h3_and_stops_before_admission() {
         telemetry: &ConnectionTelemetry::default(),
         generation: None,
         cancel: CancellationToken::new(),
-        deadline: Instant::now() + Duration::from_secs(15),
+        deadline: Instant::now() + Duration::from_secs(45),
         source: "ipv6",
     };
     let mut private = attempt.private_profile();
@@ -664,7 +664,7 @@ async fn serves_before_its_exit_is_known(route: Route, ipv6: bool) {
         runtime.shutdown().await;
     };
     tokio::time::timeout(
-        Duration::from_secs(15),
+        Duration::from_secs(45),
         crate::internal_network::FIXTURE_HTTPS_TLS.scope(client_tls, Box::pin(test)),
     )
     .await

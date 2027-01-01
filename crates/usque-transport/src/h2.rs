@@ -698,8 +698,7 @@ pub(crate) async fn connect_h2_over_helper(
     let tls = match tls_result {
         Ok(Ok(stream)) => stream,
         Ok(Err(error)) => {
-            if pin_state.checked.load(Ordering::SeqCst)
-                && !pin_state.matched.load(Ordering::SeqCst)
+            if pin_state.checked.load(Ordering::SeqCst) && !pin_state.matched.load(Ordering::SeqCst)
             {
                 return Err(TransportError::EndpointPinMismatch);
             }
@@ -785,7 +784,6 @@ where
     tunnel.attempt = attempt.cloned();
     Ok(tunnel)
 }
-
 
 static H2_PING_UNSUPPORTED_REPORTED: AtomicBool = AtomicBool::new(false);
 

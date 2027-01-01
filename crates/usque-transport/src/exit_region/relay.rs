@@ -128,14 +128,8 @@ impl Setup {
                     .await
                     .map_err(|_| TransportError::from(RegionError::HelperUnavailable))?,
             };
-            let tunnel = crate::h2::connect_h2_over_helper(
-                peer,
-                sni,
-                identity,
-                tcp,
-                cancel,
-            )
-            .await?;
+            let tunnel =
+                crate::h2::connect_h2_over_helper(peer, sni, identity, tcp, cancel).await?;
             let local_ip = if peer.is_ipv4() {
                 IpAddr::V4(identity.assigned_ipv4)
             } else {
@@ -191,7 +185,8 @@ impl Channel {
                         &TcpTarget::address(peer),
                         payload,
                         crate::chain_udp::MAX_PAYLOAD,
-                    )?.into()
+                    )?
+                    .into()
                 } else {
                     Bytes::copy_from_slice(payload)
                 };
@@ -213,7 +208,10 @@ impl Channel {
     async fn receive(&self, peer: SocketAddr) -> Result<Bytes, DialError> {
         match self {
             Self::Datagram { udp, control: None } => udp.recv().await,
-            Self::Datagram { udp, control: Some(control) } => {
+            Self::Datagram {
+                udp,
+                control: Some(control),
+            } => {
                 let mut control = control.lock().await;
                 loop {
                     let data = tokio::select! {
@@ -227,22 +225,18 @@ impl Channel {
                     }
                 }
             }
-            Self::H2(carrier) => {
-                loop {
-                    let packet = carrier
-                        .receive
-                        .lock()
-                        .await
-                        .receive_packet()
-                        .await
-                        .map_err(|_| DialError::Closed)?;
-                    if let Some(payload) =
-                        decode_udp_ip_packet(&packet, carrier.local, carrier.peer)
-                    {
-                        return Ok(payload);
-                    }
+            Self::H2(carrier) => loop {
+                let packet = carrier
+                    .receive
+                    .lock()
+                    .await
+                    .receive_packet()
+                    .await
+                    .map_err(|_| DialError::Closed)?;
+                if let Some(payload) = decode_udp_ip_packet(&packet, carrier.local, carrier.peer) {
+                    return Ok(payload);
                 }
-            }
+            },
         }
     }
 
@@ -268,7 +262,11 @@ struct H2Carrier {
 }
 
 /// Minimal IPv4/IPv6 + UDP packet wrapper for the CONNECT-IP carrier.
-fn encode_udp_ip_packet(local: SocketAddr, peer: SocketAddr, payload: &[u8]) -> Result<Bytes, DialError> {
+fn encode_udp_ip_packet(
+    local: SocketAddr,
+    peer: SocketAddr,
+    payload: &[u8],
+) -> Result<Bytes, DialError> {
     if local.is_ipv4() != peer.is_ipv4() || payload.len() > u16::MAX as usize - 48 {
         return Err(DialError::InvalidTarget);
     }
@@ -544,7 +542,10 @@ mod h2_packet_tests {
         let peer = SocketAddr::from(([162, 159, 192, 1], 443));
         let payload = b"quic packet v4";
         let packet = encode_udp_ip_packet(local, peer, payload).unwrap();
-        assert_eq!(decode_udp_ip_packet(&packet, local, peer).unwrap(), &payload[..]);
+        assert_eq!(
+            decode_udp_ip_packet(&packet, local, peer).unwrap(),
+            &payload[..]
+        );
         let mut corrupt = packet.to_vec();
         *corrupt.last_mut().unwrap() ^= 1;
         assert!(decode_udp_ip_packet(&corrupt, local, peer).is_none());

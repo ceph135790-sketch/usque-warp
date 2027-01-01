@@ -1274,7 +1274,7 @@ async fn drive_h3_actor(
                             direct_ack_updates = handoff.direct_ack_updates,
                             direct_pto_count = handoff.direct_pto_count.unwrap_or_default(),
                             helper_quic_packets = handoff.helper_quic_packets,
-                            probe_packets_sent = handoff.probes_sent,
+                            probe_packets_queued = handoff.probes_sent,
                             probe_family = handoff
                                 .probe
                                 .as_ref()
@@ -1387,7 +1387,7 @@ async fn drive_h3_actor(
                             stable_ms = handoff.stability_started_at.map_or(0, |started| {
                                 now.saturating_duration_since(started).as_millis() as u64
                             }),
-                            probe_packets_sent = handoff.probes_sent,
+                            probe_packets_queued = handoff.probes_sent,
                             "Exit Region handoff: Direct path passed the sustained ACK/PTO stability window; helper closed"
                         );
                     }
@@ -1915,7 +1915,7 @@ fn publish_region_handoff_log(
         timeout_ms: REGION_HANDOFF_TIMEOUT.as_millis() as u64,
         direct_quic_packets: handoff.direct_quic_packets,
         helper_quic_packets: handoff.helper_quic_packets,
-        probe_packets_sent: u64::from(handoff.probes_sent),
+        probe_packets_queued: u64::from(handoff.probes_sent),
         direct_ack_bytes: handoff.direct_ack_bytes,
         direct_ack_updates: handoff.direct_ack_updates,
         direct_pto_count: handoff.direct_pto_count.unwrap_or_default(),

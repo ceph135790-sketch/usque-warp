@@ -1234,7 +1234,7 @@ async fn drive_h3_actor(
                     let pto_baseline = connection
                         .path_stats()
                         .find(|path| path.active)
-                        .map_or(0, |path| path.total_pto_count);
+                        .map_or(0, |path| usize_to_u64(path.total_pto_count));
                     handoff.start(started_at, pto_baseline);
                     publish_region_handoff_log(
                         region_handoff_logger.as_ref(),
@@ -1747,7 +1747,7 @@ async fn drive_h3_actor(
                 let quality_now = Instant::now();
                 if let Some(handoff) = region_handoff.as_mut().filter(|state| state.is_active()) {
                     if let Some(path) = connection.path_stats().find(|path| path.active) {
-                        handoff.observe_direct_path(path.total_pto_count, quality_now);
+                        handoff.observe_direct_path(usize_to_u64(path.total_pto_count), quality_now);
                     }
                     if handoff.direct_quic_packets > 0
                         && handoff.should_log_progress(quality_now)
@@ -2071,35 +2071,6 @@ impl RegionHandoff {
     }
 }
 
-impl RegionHandoff {
-    fn start(&mut self, now: Instant) {
-        if self.started_at.is_some() {
-            return;
-        }
-        self.started_at = Some(now);
-        self.deadline = Some(now + REGION_HANDOFF_TIMEOUT);
-        self.next_probe_at = Some(now);
-    }
-
-    fn is_started(&self) -> bool {
-        self.started_at.is_some()
-    }
-
-    fn is_active(&self) -> bool {
-        self.started_at.is_some() && !self.completed
-    }
-
-    fn next_wakeup(&self) -> Option<Instant> {
-        if !self.is_active() {
-            return None;
-        }
-        let deadline = self.deadline?;
-        Some(
-            self.next_probe_at
-                .map_or(deadline, |probe| probe.min(deadline)),
-        )
-    }
-}
 
 #[derive(Default)]
 struct GoAwayState {

@@ -116,7 +116,7 @@ impl Setup {
                         .await
                         .map_err(|_| TransportError::from(RegionError::HelperUnavailable))?
                 }
-                Helper::Proxy(proxy) => proxy
+                Helper::Proxy(proxy) => match proxy
                     .connect(
                         TcpTarget::address(peer),
                         deadline,
@@ -124,7 +124,13 @@ impl Setup {
                         FlowClass::TunnelCarrier,
                     )
                     .await
-                    .map_err(|_| TransportError::from(RegionError::HelperUnavailable))?,
+                {
+                    Ok(stream) => stream,
+                    Err(DialError::Rejected(407)) => {
+                        return Err(RegionError::HelperRejected.into());
+                    }
+                    Err(_) => return Err(RegionError::HelperUnavailable.into()),
+                },
             };
             let tunnel =
                 crate::h2::connect_h2_over_helper(peer, sni, identity, tcp, cancel).await?;
@@ -512,7 +518,10 @@ mod h2_packet_tests {
         let payload = b"quic packet v6";
         let packet = encode_udp_ip_packet(local, peer, payload).unwrap();
         assert_ne!(packet[46..48], [0, 0]);
-        assert_eq!(decode_udp_ip_packet(&packet, local, peer).unwrap(), &payload[..]);
+        assert_eq!(
+            decode_udp_ip_packet(&packet, local, peer).unwrap(),
+            &payload[..]
+        );
     }
 
     #[test]

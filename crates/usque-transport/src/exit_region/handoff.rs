@@ -239,13 +239,13 @@ fn parse_udp_packet(packet: &[u8]) -> Option<(IpAddr, IpAddr, u16, u16, &[u8])> 
     }
 }
 
-fn parse_udp_payload<'a>(
-    packet: &'a [u8],
+fn parse_udp_payload(
+    packet: &[u8],
     offset: usize,
     total_length: usize,
     source: IpAddr,
     destination: IpAddr,
-) -> Option<(IpAddr, IpAddr, u16, u16, &'a [u8])> {
+) -> Option<(IpAddr, IpAddr, u16, u16, &[u8])> {
     let udp_length = usize::from(u16::from_be_bytes([
         *packet.get(offset + 4)?,
         *packet.get(offset + 5)?,

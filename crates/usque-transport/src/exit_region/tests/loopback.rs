@@ -377,6 +377,18 @@ async fn serve_masque(
                 while let Ok(n) = conn.dgram_recv(&mut wire) {
                     assert_ne!(Some(from), relay, "probe leaked to the helper");
                     assert_eq!(&wire[..2], &[0, 0]);
+                    let inner_packet = &wire[2..n];
+                    // The handoff validation probe is an ordinary UDP/DNS
+                    // packet, not the TCP SYN used by the trace fixture. Answer
+                    // it before applying the TCP-specific assertions below.
+                    if let Some(response) =
+                        crate::exit_region::handoff::test_dns_response(inner_packet)
+                    {
+                        let mut datagram = vec![0, 0];
+                        datagram.extend_from_slice(&response);
+                        conn.dgram_send(&datagram).unwrap();
+                        continue;
+                    }
                     let (tcp, client) = match addr.ip() {
                         std::net::IpAddr::V4(ip) => {
                             assert_eq!(&wire[18..22], &ip.octets());
@@ -395,19 +407,10 @@ async fn serve_masque(
                             let segment = TcpPacket::new_checked(&wire[tcp..n]).unwrap();
                             let syn = TcpRepr::parse(&segment, &ip.src_addr().into(),
                                 &ip.dst_addr().into(), &Default::default()).unwrap();
-                            assert!(syn.max_seg_size.is_some_and(|mss| mss <= 1060));
+                            assert!(syn.max_seg_size.is_some_and(|mss| m <= 1060));
                         }
                         let port = u16::from_be_bytes([wire[tcp], wire[tcp + 1]]);
                         send.send(SocketAddr::new(client.parse().unwrap(), port)).unwrap();
-                    }
-                    let inner_packet = &wire[2..n];
-                    if let Some(response) =
-                        crate::exit_region::handoff::test_dns_response(inner_packet)
-                    {
-                        let mut datagram = vec![0, 0];
-                        datagram.extend_from_slice(&response);
-                        conn.dgram_send(&datagram).unwrap();
-                        continue;
                     }
                     assert!(pipe.tx.send_owned_checked(bytes::Bytes::copy_from_slice(inner_packet)).await);
                 }

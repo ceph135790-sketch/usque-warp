@@ -547,6 +547,22 @@ impl UdpBatchIo {
     ) -> io::Result<usize> {
         output.clear();
         if let Some(relay) = &self.relay {
+            if !relay.direct_started() && !relay.switched() {
+                // A receive task may already be blocked on helper ingress when
+                // CONNECT-IP is accepted. Wake it immediately on DirectStarted
+                // instead of waiting for another helper packet to arrive.
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return Err(cancelled_error()),
+                    _ = relay.wait_for_direct_start() => {}
+                    data = relay.receive(cancel) => {
+                        if let Some(data) = data? {
+                            return self.push_helper_datagram(output, data, relay, cancel).await;
+                        }
+                    }
+                }
+            }
+
             if relay.direct_started() && !relay.switched() {
                 // Keep both futures in the selector on every iteration. A
                 // spurious Direct readiness or WouldBlock must not suspend
@@ -570,7 +586,9 @@ impl UdpBatchIo {
                         }
                     }
                 }
-            } else if let Some(data) = relay.receive(cancel).await? {
+            } else if !relay.switched()
+                && let Some(data) = relay.receive(cancel).await?
+            {
                 return self.push_helper_datagram(output, data, relay, cancel).await;
             }
         }

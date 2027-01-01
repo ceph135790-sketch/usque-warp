@@ -98,7 +98,7 @@ internal class AndroidLogStore internal constructor(
         handoffTimeoutMs: Long? = null,
         directQuicPackets: Long? = null,
         helperQuicPackets: Long? = null,
-        probePacketsSent: Long? = null,
+        probePacketsQueued: Long? = null,
         directAckBytes: Long? = null,
         directAckUpdates: Long? = null,
         directPtoCount: Long? = null,
@@ -122,7 +122,7 @@ internal class AndroidLogStore internal constructor(
         handoffTimeoutMs?.takeIf { it >= 0 }?.let { entry.put("handoff_timeout_ms", it) }
         directQuicPackets?.takeIf { it >= 0 }?.let { entry.put("direct_quic_packets", it) }
         helperQuicPackets?.takeIf { it >= 0 }?.let { entry.put("helper_quic_packets", it) }
-        probePacketsSent?.takeIf { it >= 0 }?.let { entry.put("probe_packets_sent", it) }
+        probePacketsQueued?.takeIf { it >= 0 }?.let { entry.put("probe_packets_queued", it) }
         directAckBytes?.takeIf { it >= 0 }?.let { entry.put("direct_ack_bytes", it) }
         directAckUpdates?.takeIf { it >= 0 }?.let { entry.put("direct_ack_updates", it) }
         directPtoCount?.takeIf { it >= 0 }?.let { entry.put("direct_pto_count", it) }
@@ -453,6 +453,7 @@ internal class AndroidLogStore internal constructor(
                 "handoff_timeout_ms",
                 "direct_quic_packets",
                 "helper_quic_packets",
+                "probe_packets_queued",
                 "probe_packets_sent",
                 "direct_ack_bytes",
                 "direct_ack_updates",
@@ -522,6 +523,7 @@ internal class AndroidLogStore internal constructor(
                 "written_count",
                 "dropped_event_count",
                 "write_failure_count",
+                "text_write_failure_count",
                 "clear_failure_count",
                 "queued_event_count",
                 "read_failure_count",
@@ -580,6 +582,7 @@ internal class AndroidLogStore internal constructor(
                     "handoff_timeout_ms",
                     "direct_quic_packets",
                     "helper_quic_packets",
+                    "probe_packets_queued",
                     "probe_packets_sent",
                     "direct_ack_bytes",
                     "direct_ack_updates",

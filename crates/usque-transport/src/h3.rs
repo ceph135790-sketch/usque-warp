@@ -11,7 +11,7 @@ use send_progress::{
 
 use std::collections::VecDeque;
 use std::future::Future;
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -708,6 +708,8 @@ async fn connect_h3_application(
         PmtuPathKey::new(local_address, endpoint),
         l4,
         relay.clone(),
+        identity.assigned_ipv4,
+        identity.assigned_ipv6,
         actor_cancellation.clone(),
     )));
 
@@ -935,6 +937,8 @@ async fn run_h3_actor(
     initial_path: PmtuPathKey,
     l4: Option<crate::l4::L4Actor>,
     region_relay: Option<Arc<crate::exit_region::Relay>>,
+    assigned_ipv4: Ipv4Addr,
+    assigned_ipv6: Ipv6Addr,
     cancellation: CancellationToken,
 ) -> Result<(), TransportError> {
     let mut startup_tx = Some(startup_tx);
@@ -965,6 +969,8 @@ async fn run_h3_actor(
         initial_path,
         l4,
         region_relay,
+        assigned_ipv4,
+        assigned_ipv6,
         cancellation,
     )
     .await;
@@ -997,6 +1003,8 @@ async fn drive_h3_actor(
     initial_path: PmtuPathKey,
     mut l4: Option<crate::l4::L4Actor>,
     mut region_relay: Option<Arc<crate::exit_region::Relay>>,
+    assigned_ipv4: Ipv4Addr,
+    assigned_ipv6: Ipv6Addr,
     cancellation: CancellationToken,
 ) -> Result<(), TransportError> {
     let mut http3 = None;
@@ -1238,7 +1246,11 @@ async fn drive_h3_actor(
                         && handoff.next_probe_at.is_some_and(|deadline| now >= deadline)
                     {
                         if let Some(probe) =
-                            crate::exit_region::handoff::Probe::new(&control.state)
+                            crate::exit_region::handoff::Probe::new(
+                                &control.state,
+                                assigned_ipv4,
+                                assigned_ipv6,
+                            )
                         {
                             tracing::info!(
                                 probe_family = probe.family(),

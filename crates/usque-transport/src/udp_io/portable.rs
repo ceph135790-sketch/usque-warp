@@ -4,7 +4,8 @@ use std::net::SocketAddr;
 use tokio::net::UdpSocket;
 
 use super::{
-    ReceiveDrainBudget, ReceivedDatagram, RecvBatch, SendDatagram, UDP_ACTOR_DRAIN_LIMIT,
+    ReceiveDrainBudget, ReceivedDatagram, RecvBatch, SendDatagram, UdpReceivePath,
+    UDP_ACTOR_DRAIN_LIMIT,
     is_message_too_long, receive_pool_exhausted_error,
 };
 use crate::network_quality::NetworkQualityTelemetry;
@@ -39,6 +40,7 @@ pub(super) fn try_recv_batch(
                     length,
                     source,
                     destination: local_address,
+                    path: UdpReceivePath::Direct,
                 });
             }
             Err(error) if is_message_too_long(&error) => {

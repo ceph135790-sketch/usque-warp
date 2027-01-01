@@ -54,7 +54,10 @@ use crate::socket::{
     DirectEgressLease, SocketPrepareError, SocketProtector, noop_socket_protector,
 };
 use crate::telemetry::{ConnectionAttemptTelemetry, ConnectionEventType};
-use crate::udp_io::{SendDatagram, UDP_ACTOR_DRAIN_LIMIT, UdpReceivePool, is_message_too_long};
+use crate::udp_io::{
+    SendDatagram, UDP_ACTOR_DRAIN_LIMIT, UdpReceivePath, UdpReceivePool,
+    is_message_too_long,
+};
 
 // Keep cancellation bounded without giving a continuously ready receive path
 // priority over wire sends and timers. The actor and its scheduling regressions
@@ -93,6 +96,8 @@ const CAPSULE_PROTOCOL_HEADER: &[u8] = b"capsule-protocol";
 const CAPSULE_PROTOCOL_VALUE: &[u8] = b"?1";
 const CONNECTION_ID_LENGTH: usize = 20;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+const REGION_HANDOFF_TIMEOUT: Duration = Duration::from_secs(6);
+const REGION_HANDOFF_PROBE_INTERVAL: Duration = Duration::from_millis(450);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
 const MAX_IDLE_TIMEOUT_MS: u64 = 90_000;
 const DATAGRAM_SEND_QUEUE_CAPACITY: usize = 1_024;
@@ -1001,6 +1006,9 @@ async fn drive_h3_actor(
     let mut peer_settings_recorded = false;
     let mut ready = false;
     let mut control = ConnectIpControlPlane::new(control_tx);
+    let mut region_handoff = region_relay
+        .as_ref()
+        .map(|_| RegionHandoff::default());
     let mut pending_batch: Option<OutgoingBatch> = None;
     let mut wire_datagrams = VecDeque::with_capacity(MAX_PENDING_WIRE_DATAGRAMS);
     let mut datagram_entries = VecDeque::with_capacity(DATAGRAM_SEND_QUEUE_CAPACITY);
@@ -1191,18 +1199,105 @@ async fn drive_h3_actor(
                     }
                 }
 
-                // The helper only has to carry the handshake. Measure path
-                // capacity on the protected local socket that will actually
-                // carry CONNECT-IP, before declaring any candidate ready.
-                if response_accepted && let Some(relay) = region_relay.take() {
-                    relay.switch_to_local(&io_cancel).await?;
+                // CONNECT-IP 2xx proves the bootstrap path only. Start using
+                // the real socket for the existing QUIC session, but retain the
+                // helper receive path until a DNS datagram has round-tripped
+                // through Direct and a valid main-session QUIC packet arrived
+                // from that same physical ingress.
+                if response_accepted
+                    && let (Some(relay), Some(handoff)) =
+                        (region_relay.as_ref(), region_handoff.as_mut())
+                    && !handoff.is_started()
+                {
+                    relay.begin_direct();
+                    handoff.start(Instant::now());
+                    tracing::info!(
+                        timeout_ms = REGION_HANDOFF_TIMEOUT.as_millis() as u64,
+                        probe_interval_ms = REGION_HANDOFF_PROBE_INTERVAL.as_millis() as u64,
+                        "Exit Region handoff: CONNECT-IP accepted through helper; validating direct path while helper stays alive"
+                    );
+                }
+
+                if let Some(handoff) = region_handoff.as_mut().filter(|state| state.is_active()) {
+                    let now = Instant::now();
+                    if handoff.deadline.is_some_and(|deadline| now >= deadline) {
+                        tracing::error!(
+                            direct_quic_packets = handoff.direct_quic_packets,
+                            probe_packets_sent = handoff.probes_sent,
+                            probe_family = handoff.probe.as_ref().map_or("unassigned", |probe| probe.family()),
+                            assigned_addresses = control.state.assigned_addresses.len(),
+                            assignments_advertised = control.state.assignments_advertised,
+                            "Exit Region handoff failed: direct CONNECT-IP data-plane validation timed out; helper was not closed"
+                        );
+                        return Err(TransportError::Http3(
+                            "Exit Region helper-to-direct handoff timed out before direct CONNECT-IP validation".into()
+                        ));
+                    }
+
+                    if handoff.probe.is_none()
+                        && let Some(probe) =
+                            crate::exit_region::handoff::Probe::new(&control.state)
+                    {
+                        tracing::info!(
+                            probe_family = probe.family(),
+                            probe_bytes = probe.packet().len(),
+                            "Exit Region handoff: created CONNECT-IP DNS validation probe from Cloudflare ADDRESS_ASSIGN"
+                        );
+                        handoff.probe = Some(probe);
+                        handoff.next_probe_at = Some(now);
+                    }
+
+                    if let (Some(probe), Some(stream_id)) =
+                        (handoff.probe.as_ref(), request_stream_id)
+                        && handoff.next_probe_at.is_some_and(|deadline| now >= deadline)
+                    {
+                        match queue_region_handoff_probe(
+                            &mut connection,
+                            stream_id,
+                            probe,
+                            &encode_pool,
+                            profile_inner_mtu,
+                            &mut datagram_entries,
+                            datagram_queue,
+                        )? {
+                            true => {
+                                handoff.probes_sent = handoff.probes_sent.saturating_add(1);
+                                tracing::debug!(
+                                    probe_family = probe.family(),
+                                    probe_number = handoff.probes_sent,
+                                    "Exit Region handoff: queued DNS probe on the direct QUIC path"
+                                );
+                            }
+                            false => {
+                                tracing::debug!(
+                                    probe_family = probe.family(),
+                                    "Exit Region handoff: direct DNS probe deferred by CONNECT-IP send capacity"
+                                );
+                            }
+                        }
+                        handoff.next_probe_at = Some(now + REGION_HANDOFF_PROBE_INTERVAL);
+                    }
+
+                    if handoff.direct_quic_packets > 0 && handoff.direct_datagram_confirmed {
+                        let relay = region_relay
+                            .take()
+                            .expect("an active region handoff retains its helper");
+                        relay.switch_to_local(&io_cancel).await?;
+                        handoff.completed = true;
+                        tracing::info!(
+                            direct_quic_packets = handoff.direct_quic_packets,
+                            probe_packets_sent = handoff.probes_sent,
+                            "Exit Region handoff: direct QUIC ingress and CONNECT-IP DNS response confirmed; helper closed"
+                        );
+                    }
                 }
 
                 // A successful CONNECT is not a usable IPv6 link until an
                 // acknowledged QUIC packet size can carry its minimum packet.
-                // In particular, do not let a fast, undersized candidate win
-                // the endpoint/protocol race and cancel usable alternatives.
+                // A regional candidate is not ready until the direct data plane
+                // has been independently confirmed and its helper is closed.
                 if response_accepted
+                    && region_relay.is_none()
                     && http3.dgram_enabled_by_peer(&connection)
                     && connect_ip_path_ready(
                         &connection,
@@ -1317,6 +1412,11 @@ async fn drive_h3_actor(
             .is_some_and(|datagram| datagram.bytes.len() <= send_quantum);
         let migration_wakeup = migration.next_wakeup();
         let preparing_migration = migration.is_preparing();
+        let region_handoff_active = region_handoff.as_ref().is_some_and(RegionHandoff::is_active);
+        let region_handoff_wakeup = region_handoff
+            .as_ref()
+            .and_then(RegionHandoff::next_wakeup)
+            .unwrap_or(migration_wakeup);
 
         select_h3_actor_work! { &io_cancel;
             received = path_sockets.recv_any() => {
@@ -1331,7 +1431,8 @@ async fn drive_h3_actor(
                             }
                             let source = datagram.source;
                             let destination = datagram.destination;
-                            let dropped = receive_and_drain_quic_datagram(
+                            let receive_path = datagram.path;
+                            let (dropped, quic_accepted) = receive_and_drain_quic_datagram_observed(
                                 &mut connection,
                                 datagram.payload_mut(),
                                 quiche::RecvInfo { from: source, to: destination },
@@ -1339,6 +1440,45 @@ async fn drive_h3_actor(
                                 &incoming_tx,
                                 &mut incoming_batch,
                             )?;
+                            if let Some(handoff) =
+                                region_handoff.as_mut().filter(|state| state.is_active())
+                            {
+                                let matching_probe_response = match (
+                                    request_stream_id,
+                                    handoff.probe.as_ref(),
+                                ) {
+                                    (Some(stream_id), Some(probe)) => {
+                                        drain_region_handoff_datagrams(
+                                            &mut connection,
+                                            stream_id,
+                                            probe,
+                                        )?
+                                    }
+                                    _ => false,
+                                };
+
+                                if receive_path == UdpReceivePath::Direct && quic_accepted {
+                                    if handoff.direct_quic_packets == 0 {
+                                        tracing::info!(
+                                            "Exit Region handoff: first valid main-session QUIC packet accepted from the direct UDP socket"
+                                        );
+                                    }
+                                    handoff.direct_quic_packets =
+                                        handoff.direct_quic_packets.saturating_add(1);
+                                    if matching_probe_response {
+                                        handoff.direct_datagram_confirmed = true;
+                                        tracing::info!(
+                                            probe_family = handoff.probe.as_ref().map_or("unknown", |probe| probe.family()),
+                                            "Exit Region handoff: matching CONNECT-IP DNS response received through the direct UDP socket"
+                                        );
+                                    }
+                                } else if matching_probe_response {
+                                    tracing::debug!(
+                                        receive_path = "helper",
+                                        "Exit Region handoff: DNS response arrived through helper and was discarded; it cannot validate the direct path"
+                                    );
+                                }
+                            }
                             record_inbound_queue_drops(dropped, &mut inbound_queue_drop_count);
                             incoming_fairness
                                 .yield_once_if_blocked(
@@ -1386,6 +1526,7 @@ async fn drive_h3_actor(
                 migration.on_prepared(prepared, path_sockets).await;
             }
             _ = sleep_until(migration_wakeup) => {}
+            _ = sleep_until(region_handoff_wakeup), if region_handoff_active => {}
             _ = sleep_until(goaway.deadline.unwrap_or(migration_wakeup)), if goaway.deadline.is_some() => {}
             permit = incoming_tx.reserve(), if ready && !incoming_batch.is_empty() => {
                 permit.map_err(|_| TransportError::TunnelClosed)?
@@ -1577,6 +1718,45 @@ fn connect_headers() -> Vec<quiche::h3::Header> {
         quiche::h3::Header::new(b"user-agent", b""),
         quiche::h3::Header::new(CAPSULE_PROTOCOL_HEADER, CAPSULE_PROTOCOL_VALUE),
     ]
+}
+
+#[derive(Default)]
+struct RegionHandoff {
+    started_at: Option<Instant>,
+    deadline: Option<Instant>,
+    next_probe_at: Option<Instant>,
+    probe: Option<crate::exit_region::handoff::Probe>,
+    probes_sent: u8,
+    direct_quic_packets: u64,
+    direct_datagram_confirmed: bool,
+    completed: bool,
+}
+
+impl RegionHandoff {
+    fn start(&mut self, now: Instant) {
+        if self.started_at.is_some() {
+            return;
+        }
+        self.started_at = Some(now);
+        self.deadline = Some(now + REGION_HANDOFF_TIMEOUT);
+        self.next_probe_at = Some(now);
+    }
+
+    fn is_started(&self) -> bool {
+        self.started_at.is_some()
+    }
+
+    fn is_active(&self) -> bool {
+        self.started_at.is_some() && !self.completed
+    }
+
+    fn next_wakeup(&self) -> Option<Instant> {
+        if !self.is_active() {
+            return None;
+        }
+        let deadline = self.deadline?;
+        Some(self.next_probe_at.map_or(deadline, |probe| probe.min(deadline)))
+    }
 }
 
 #[derive(Default)]
@@ -1963,6 +2143,67 @@ thread_local! { static PAYLOAD_LIMIT_LOOKUPS: std::cell::Cell<usize> = const { s
 #[path = "h3/send_progress_tests.rs"]
 mod send_progress_tests;
 
+fn queue_region_handoff_probe(
+    connection: &mut H3QuicConnection,
+    stream_id: u64,
+    probe: &crate::exit_region::handoff::Probe,
+    encode_pool: &DatagramEncodePool,
+    profile_inner_mtu: usize,
+    datagram_entries: &mut VecDeque<QueueEntry>,
+    datagram_queue: &QueueMetrics,
+) -> Result<bool, TransportError> {
+    validate_ip_packet(probe.packet())?;
+    if connection.is_dgram_send_queue_full() {
+        return Ok(false);
+    }
+    let header = DatagramHeader::new(stream_id)?;
+    let (maximum_packet_size, _) =
+        connect_ip_payload_limit_with_overhead(connection, header.len, profile_inner_mtu)?;
+    if probe.packet().len() > maximum_packet_size {
+        return Ok(false);
+    }
+    let Some(datagram) = encode_validated_http_datagram(encode_pool, &header, probe.packet())?
+    else {
+        return Ok(false);
+    };
+    let datagram_len = datagram.as_ref().len();
+    match connection.dgram_send_buf(datagram) {
+        Ok(()) => {
+            datagram_entries.push_back(datagram_queue.start_entry(datagram_len));
+            Ok(true)
+        }
+        Err(quiche::Error::Done | quiche::Error::BufferTooShort) => Ok(false),
+        Err(error) => Err(TransportError::Http3(format!(
+            "queue Exit Region direct-path probe: {error:?}"
+        ))),
+    }
+}
+
+fn drain_region_handoff_datagrams(
+    connection: &mut H3QuicConnection,
+    stream_id: u64,
+    probe: &crate::exit_region::handoff::Probe,
+) -> Result<bool, TransportError> {
+    let mut matched = false;
+    while connection.dgram_recv_front_len().is_some() {
+        let datagram = match connection.dgram_recv_buf() {
+            Ok(datagram) => datagram.into_bytes(),
+            Err(quiche::Error::Done) => break,
+            Err(error) => {
+                return Err(TransportError::Http3(format!(
+                    "drain Exit Region validation datagram: {error:?}"
+                )));
+            }
+        };
+        if let Some(packet) = decode_http_datagram_bytes(stream_id, datagram)?
+            && probe.matches_response(&packet)
+        {
+            matched = true;
+        }
+    }
+    Ok(matched)
+}
+
 fn connect_ip_payload_limit(
     connection: &H3QuicConnection,
     stream_id: u64,
@@ -2220,7 +2461,30 @@ fn receive_and_drain_quic_datagram(
     incoming_tx: &mpsc::Sender<PacketBatch>,
     incoming_batch: &mut PacketBatch,
 ) -> Result<usize, TransportError> {
-    let dropped = receive_quic_datagram(connection, datagram, info.from, info.to)?;
+    Ok(receive_and_drain_quic_datagram_observed(
+        connection,
+        datagram,
+        info,
+        ready_stream_id,
+        incoming_tx,
+        incoming_batch,
+    )?.0)
+}
+
+fn receive_and_drain_quic_datagram_observed(
+    connection: &mut H3QuicConnection,
+    datagram: &mut [u8],
+    info: quiche::RecvInfo,
+    ready_stream_id: Option<u64>,
+    incoming_tx: &mpsc::Sender<PacketBatch>,
+    incoming_batch: &mut PacketBatch,
+) -> Result<(usize, bool), TransportError> {
+    let (dropped, accepted) = receive_quic_datagram_observed(
+        connection,
+        datagram,
+        info.from,
+        info.to,
+    )?;
     // One wire packet may carry many HTTP DATAGRAMs. Drain between wire packets,
     // not just between UDP batches, without enlarging any receive budget.
     if let Some(stream_id) = ready_stream_id {
@@ -2237,7 +2501,7 @@ fn receive_and_drain_quic_datagram(
             false,
         )?;
     }
-    Ok(dropped)
+    Ok((dropped, accepted))
 }
 
 fn receive_quic_datagram(
@@ -2246,17 +2510,27 @@ fn receive_quic_datagram(
     from: SocketAddr,
     to: SocketAddr,
 ) -> Result<usize, TransportError> {
+    Ok(receive_quic_datagram_observed(connection, datagram, from, to)?.0)
+}
+
+fn receive_quic_datagram_observed(
+    connection: &mut H3QuicConnection,
+    datagram: &mut [u8],
+    from: SocketAddr,
+    to: SocketAddr,
+) -> Result<(usize, bool), TransportError> {
     let queued_before = connection.dgram_recv_queue_len();
     let received_before = connection.stats().dgram_recv;
     let info = quiche::RecvInfo { from, to };
     match connection.recv(datagram, info) {
-        Ok(_) | Err(quiche::Error::Done) => {
+        Ok(_) => {
             let received = connection
                 .stats()
                 .dgram_recv
                 .saturating_sub(received_before);
-            Ok(inbound_queue_overflow(queued_before, received))
+            Ok((inbound_queue_overflow(queued_before, received), true))
         }
+        Err(quiche::Error::Done) => Ok((0, false)),
         Err(error) => Err(TransportError::Http3(format!(
             "receive QUIC packet: {error:?}"
         ))),

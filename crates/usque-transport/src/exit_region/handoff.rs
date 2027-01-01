@@ -328,6 +328,7 @@ mod tests {
             DNS_PORT,
             probe.source_port.wrapping_add(1),
             &response,
+            0,
         )
         .unwrap();
         assert!(!probe.matches_response(&wrong_tuple));
@@ -344,6 +345,7 @@ mod tests {
             DNS_PORT,
             probe.source_port,
             &response,
+            0,
         )
         .unwrap();
         assert!(probe.matches_response(&packet));

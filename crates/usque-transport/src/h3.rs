@@ -1016,6 +1016,7 @@ async fn drive_h3_actor(
     let mut http3 = None;
     let mut request_stream_id = None;
     let mut response_accepted = false;
+    let mut helper_pinned_logged = false;
     let mut goaway = GoAwayState::default();
     let mut peer_settings_recorded = false;
     let mut ready = false;
@@ -1212,35 +1213,24 @@ async fn drive_h3_actor(
                     }
                 }
 
-                // CONNECT-IP 2xx proves the bootstrap path only. Start using
-                // the real socket for the existing QUIC session, but retain the
-                // helper receive path until a DNS datagram has round-tripped
-                // through Direct and a valid main-session QUIC packet arrived
-                // from that same physical ingress.
-                if response_accepted
-                    && let (Some(relay), Some(handoff)) =
-                        (region_relay.as_ref(), region_handoff.as_mut())
-                    && !handoff.is_started()
-                {
-                    let started_at = Instant::now();
-                    handoff.start(started_at);
-                    publish_region_handoff_log(
-                        region_handoff_logger.as_ref(),
-                        handoff,
-                        RegionHandoffLogPhase::ConnectIpAccepted,
-                        started_at,
-                    );
-                    relay.begin_direct();
-                    publish_region_handoff_log(
-                        region_handoff_logger.as_ref(),
-                        handoff,
-                        RegionHandoffLogPhase::DirectStarted,
-                        started_at,
-                    );
+                // Exit Region is intentionally pinned to the selected helper for the
+                // lifetime of this H3 session. Moving the established QUIC connection
+                // to the handset's direct UDP route changes the WARP ingress geography
+                // and was followed by PACKET_RECEIVE_STALLED in real Android captures.
+                // Keep the protected helper as the actual HTTP/3 transport instead of
+                // treating one Direct DNS response as proof of a sustainable route.
+                if response_accepted && region_relay.is_some() && !helper_pinned_logged {
+                    helper_pinned_logged = true;
+                    region_handoff_logger.record_region_handoff(RegionHandoffLogRecord {
+                        phase: RegionHandoffLogPhase::HelperPinned,
+                        elapsed_ms: 0,
+                        timeout_ms: 0,
+                        direct_quic_packets: 0,
+                        helper_quic_packets: 0,
+                        probe_packets_sent: 0,
+                    });
                     tracing::info!(
-                        timeout_ms = REGION_HANDOFF_TIMEOUT.as_millis() as u64,
-                        probe_interval_ms = REGION_HANDOFF_PROBE_INTERVAL.as_millis() as u64,
-                        "Exit Region handoff: CONNECT-IP accepted through helper; validating direct path while helper stays alive"
+                        "Exit Region: CONNECT-IP accepted; retaining the selected helper as the persistent HTTP/3 QUIC path"
                     );
                 }
 
@@ -1368,10 +1358,8 @@ async fn drive_h3_actor(
 
                 // A successful CONNECT is not a usable IPv6 link until an
                 // acknowledged QUIC packet size can carry its minimum packet.
-                // A regional candidate is not ready until the direct data plane
-                // has been independently confirmed and its helper is closed.
+                // Exit Region readiness is measured on the persistent helper path.
                 if response_accepted
-                    && region_relay.is_none()
                     && http3.dgram_enabled_by_peer(&connection)
                     && connect_ip_path_ready(
                         &connection,

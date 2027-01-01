@@ -441,7 +441,7 @@ pub struct RegionHandoffLogRecord {
     pub timeout_ms: u64,
     pub direct_quic_packets: u64,
     pub helper_quic_packets: u64,
-    pub probe_packets_sent: u64,
+    pub probe_packets_queued: u64,
     pub direct_ack_bytes: u64,
     pub direct_ack_updates: u64,
     pub direct_pto_count: u64,

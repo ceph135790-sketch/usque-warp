@@ -1251,7 +1251,9 @@ async fn drive_h3_actor(
 
                 if let Some(handoff) = region_handoff.as_mut().filter(|state| state.is_active()) {
                     let now = Instant::now();
-                    if handoff.deadline.is_some_and(|deadline| now >= deadline) {
+                    if handoff.deadline.is_some_and(|deadline| now >= deadline)
+                        && !(handoff.direct_quic_packets > 0 && handoff.direct_datagram_confirmed)
+                    {
                         publish_region_handoff_log(
                             region_handoff_logger.as_ref(),
                             handoff,

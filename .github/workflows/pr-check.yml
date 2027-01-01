@@ -48,7 +48,9 @@ jobs:
 
   dependency-review:
     name: Dependency review
-    if: ${{ !github.event.repository.private }}
+    # GitHub's dependency-review API is unavailable for forked repositories (403).
+    # The independent locked-dependency audit still runs in CI.
+    if: ${{ !github.event.repository.private && !github.event.repository.fork }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

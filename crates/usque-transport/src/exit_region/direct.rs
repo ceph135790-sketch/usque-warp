@@ -440,4 +440,3 @@ fn lan(ip: IpAddr) -> bool {
         IpAddr::V6(ip) => ip.is_unique_local(),
     }
 }
-

@@ -513,14 +513,8 @@ mod h2_packet_tests {
 
     #[test]
     fn ipv6_udp_packet_roundtrips_with_mandatory_checksum() {
-        let local = SocketAddr::new(
-            "2606:4700:110:8::1".parse::<IpAddr>().unwrap(),
-            51001,
-        );
-        let peer = SocketAddr::new(
-            "2606:4700:4700::1111".parse::<IpAddr>().unwrap(),
-            443,
-        );
+        let local = SocketAddr::new("2606:4700:110:8::1".parse::<IpAddr>().unwrap(), 51001);
+        let peer = SocketAddr::new("2606:4700:4700::1111".parse::<IpAddr>().unwrap(), 443);
         let payload = b"quic packet v6";
         let packet = encode_udp_ip_packet(local, peer, payload).unwrap();
         assert_ne!(packet[46..48], [0, 0]);

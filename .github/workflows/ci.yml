@@ -674,7 +674,7 @@ jobs:
             test "$PROMOTION" = success
             if [[ "$REUSED" == true ]]; then expected=skipped; fi
           fi
-          if [[ "$ANDROID_ONLY_PR" == true ]]; then
+          if [[ "${ANDROID_ONLY_PR:-false}" == true ]]; then
             # Stage 1 validates shared Rust transport code and Android only.
             for result in \
               "$WORKFLOW_LINT" \

@@ -266,20 +266,6 @@ impl Round {
     }
 }
 
-#[cfg(test)]
-mod round_tests {
-    use super::*;
-
-    #[test]
-    fn exit_region_attempt_budget_covers_h3_direct_stability_validation() {
-        let automatic = Round::new(true, 0);
-        let manual = Round::new(false, 0);
-        assert_eq!(automatic.slice, Duration::from_secs(75));
-        assert_eq!(manual.slice, Duration::from_secs(85));
-        assert!(automatic.slice > Duration::from_secs(45));
-        assert!(manual.slice > Duration::from_secs(45));
-    }
-}
 
 struct Attempt<'a> {
     profile: &'a Profile,
@@ -662,5 +648,19 @@ impl Attempt<'_> {
         }
         tunnel.shutdown().await;
         Err(RegionError::MissingHelper.into())
+    }
+}
+#[cfg(test)]
+mod round_tests {
+    use super::*;
+
+    #[test]
+    fn exit_region_attempt_budget_covers_h3_direct_stability_validation() {
+        let automatic = Round::new(true, 0);
+        let manual = Round::new(false, 0);
+        assert_eq!(automatic.slice, Duration::from_secs(75));
+        assert_eq!(manual.slice, Duration::from_secs(85));
+        assert!(automatic.slice > Duration::from_secs(45));
+        assert!(manual.slice > Duration::from_secs(45));
     }
 }

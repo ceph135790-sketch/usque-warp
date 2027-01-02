@@ -169,6 +169,35 @@ mod tests {
     }
 
     #[test]
+    fn region_transport_projection_is_noop_for_direct_warp_and_proxy_chain() {
+        let mut direct = Profile {
+            transport: TransportPolicy::Http2,
+            data_plane: DataPlaneMode::ConnectIp,
+            masque_connections: 3,
+            ..Default::default()
+        };
+        let original_direct = direct.clone();
+        direct.apply_region_transport();
+        assert_eq!(direct.transport, original_direct.transport);
+        assert_eq!(direct.data_plane, original_direct.data_plane);
+        assert_eq!(direct.masque_connections, original_direct.masque_connections);
+
+        let mut chain = Profile {
+            transport: TransportPolicy::Http2,
+            data_plane: DataPlaneMode::ConnectIp,
+            masque_connections: 2,
+            ..Default::default()
+        };
+        chain.vpn_gate.enabled = true;
+        let original_chain = chain.clone();
+        chain.apply_region_transport();
+        assert_eq!(chain.transport, original_chain.transport);
+        assert_eq!(chain.data_plane, original_chain.data_plane);
+        assert_eq!(chain.masque_connections, original_chain.masque_connections);
+        assert!(chain.chain_enabled());
+    }
+
+    #[test]
     fn effective_h3_settings_preserve_account_and_restore_l4_edge_dns() {
         let mut persisted = SharedNetworkSettings {
             data_plane: DataPlaneMode::L4Proxy,

@@ -96,6 +96,7 @@ const CONNECTION_ID_LENGTH: usize = 20;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const REGION_HANDOFF_TIMEOUT: Duration = Duration::from_secs(45);
 const REGION_DIRECT_WARMUP_BUDGET: Duration = Duration::from_millis(400);
+const REGION_DIRECT_WARMUP_INITIAL_SIZE: usize = 1_200;
 const REGION_HANDOFF_PROBE_INTERVAL: Duration = Duration::from_millis(450);
 const REGION_HANDOFF_STABILITY_WINDOW: Duration = Duration::from_secs(30);
 const REGION_HANDOFF_ACK_FRESHNESS: Duration = Duration::from_secs(3);
@@ -815,7 +816,7 @@ fn quic_warmup_config(
         .map_err(|error| TransportError::Http3(format!("configure warm-up H3 ALPN: {error:?}")))?;
     config.set_max_idle_timeout(MAX_IDLE_TIMEOUT_MS);
     config.set_max_recv_udp_payload_size(family_ceiling);
-    config.set_max_send_udp_payload_size(INITIAL_SAFE_UDP_PAYLOAD);
+    config.set_max_send_udp_payload_size(REGION_DIRECT_WARMUP_INITIAL_SIZE);
     config.discover_pmtu(false);
     Ok((config, pin_state))
 }

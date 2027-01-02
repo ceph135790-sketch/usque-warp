@@ -128,7 +128,11 @@ pub(super) fn helper_endpoints(prepared: &PreparedProfile) -> Result<Vec<Endpoin
             p.candidates.iter().map(|c| c.endpoint.clone()).collect()
         }
         Some(ValidatedProfile::WireGuard(p)) => vec![p.endpoint.clone()],
-        Some(ValidatedProfile::Proxy(p)) => vec![p.endpoint.clone()],
+        Some(ValidatedProfile::Proxy(p))
+            if matches!(p.protocol, ChainProtocol::Socks5 | ChainProtocol::HttpConnect) =>
+        {
+            vec![p.endpoint.clone()]
+        }
         _ => return Err(RegionError::MissingHelper),
     })
 }

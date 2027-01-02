@@ -354,8 +354,9 @@ class AndroidLogStoreTest {
         val directory = parent.resolve("json")
         val textDirectory = parent.resolve("external/UsqueClone")
         try {
-            val store = AndroidLogStore(
-                directory,
+            val store =
+                AndroidLogStore(
+                    directory,
                 Executor(Runnable::run),
                 textDirectory = textDirectory,
             )

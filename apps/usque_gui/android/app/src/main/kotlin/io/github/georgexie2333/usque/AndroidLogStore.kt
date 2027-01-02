@@ -105,6 +105,18 @@ internal class AndroidLogStore internal constructor(
         directAckUpdates: Long? = null,
         directPtoCount: Long? = null,
         directProbeResponses: Long? = null,
+        helperName: String? = null,
+        helperProtocol: String? = null,
+        helperServerName: String? = null,
+        helperEndpoint: String? = null,
+        helperRegion: String? = null,
+        helperUnderlayResult: String? = null,
+        helperTunnelResult: String? = null,
+        warmupResult: String? = null,
+        migrationResult: String? = null,
+        warpExitLoc: String? = null,
+        warpExitColo: String? = null,
+        warpStatus: String? = null,
     ) {
         val entry =
             JSONObject()
@@ -131,6 +143,18 @@ internal class AndroidLogStore internal constructor(
         directAckUpdates?.takeIf { it >= 0 }?.let { entry.put("direct_ack_updates", it) }
         directPtoCount?.takeIf { it >= 0 }?.let { entry.put("direct_pto_count", it) }
         directProbeResponses?.takeIf { it >= 0 }?.let { entry.put("direct_probe_responses", it) }
+        helperName?.takeIf(HELPER_NAMES::contains)?.let { entry.put("helper_name", it) }
+        helperProtocol?.takeIf(HELPER_PROTOCOLS::contains)?.let { entry.put("helper_protocol", it) }
+        helperServerName?.takeIf(HELPER_SERVER_NAME.matches(it))?.let { entry.put("helper_server_name", it) }
+        helperEndpoint?.takeIf(HELPER_ENDPOINT.matches(it))?.let { entry.put("helper_endpoint", it) }
+        helperRegion?.takeIf(HELPER_REGION.matches(it))?.let { entry.put("helper_region", it) }
+        helperUnderlayResult?.takeIf(HELPER_UNDERLAY_RESULTS::contains)?.let { entry.put("helper_underlay_result", it) }
+        helperTunnelResult?.takeIf(HELPER_TUNNEL_RESULTS::contains)?.let { entry.put("helper_tunnel_result", it) }
+        warmupResult?.takeIf(WARMUP_RESULTS::contains)?.let { entry.put("warmup_result", it) }
+        migrationResult?.takeIf(MIGRATION_RESULTS::contains)?.let { entry.put("migration_result", it) }
+        warpExitLoc?.takeIf(WARP_LOC.matches(it))?.let { entry.put("warp_exit_loc", it) }
+        warpExitColo?.takeIf(WARP_COLO.matches(it))?.let { entry.put("warp_exit_colo", it) }
+        warpStatus?.takeIf(WARP_STATUSES::contains)?.let { entry.put("warp_status", it) }
         val line = (entry.toString() + "\n").toByteArray(Charsets.UTF_8)
         if (line.size > MAX_EVENT_BYTES) {
             synchronized(lock) { dropped++ }
@@ -428,8 +452,36 @@ internal class AndroidLogStore internal constructor(
             )
         private val ALLOWED_MODES = setOf("vpn", "socks5", "httpProxy")
         private val ALLOWED_TRANSPORTS = setOf("h3", "h2", "HTTP/3", "HTTP/2")
+        private val HELPER_NAMES =
+            setOf(
+                "Proton VPN",
+                "VPN Gate OpenVPN",
+                "WG Relay WARP",
+                "WireGuard",
+                "OpenVPN",
+                "SOCKS5 proxy",
+                "HTTP CONNECT proxy",
+            )
+        private val HELPER_PROTOCOLS =
+            setOf("wireguard", "openvpn_tcp", "openvpn_udp", "socks5_tcp_connect", "http_connect_tcp")
+        private val HELPER_SERVER_NAME = Regex("^[A-Za-z0-9._-]{1,253}$")
+        private val HELPER_ENDPOINT = Regex("^[A-Fa-f0-9:.\\[\\]]{1,64}:[0-9]{1,5}$")
+        private val HELPER_REGION = Regex("^[A-Za-z0-9 .()_-]{1,80}$")
+        private val HELPER_UNDERLAY_RESULTS = setOf("pending", "connected", "failed")
+        private val HELPER_TUNNEL_RESULTS =
+            setOf("pending", "connecting", "tcp_connected", "h2_connecting", "connected", "failed")
+        private val WARMUP_RESULTS = setOf("started", "completed", "timed_out", "failed", "unavailable")
+        private val MIGRATION_RESULTS = setOf("pending", "validating_direct", "success", "failed")
+        private val WARP_LOC = Regex("^[A-Z]{2}$")
+        private val WARP_COLO = Regex("^[A-Z0-9]{3,4}$")
+        private val WARP_STATUSES = setOf("on", "off")
         private val ALLOWED_HANDOFF_PHASES =
             setOf(
+                "helper_selected",
+                "helper_underlay_started",
+                "helper_underlay_connected",
+                "helper_underlay_failed",
+                "warp_exit_observed",
                 "helper_connect_started",
                 "helper_tcp_connected",
                 "helper_connect_failed",
@@ -483,6 +535,18 @@ internal class AndroidLogStore internal constructor(
                 "direct_ack_updates",
                 "direct_pto_count",
                 "direct_probe_responses",
+                "helper_name",
+                "helper_protocol",
+                "helper_server_name",
+                "helper_endpoint",
+                "helper_region",
+                "helper_underlay_result",
+                "helper_tunnel_result",
+                "warmup_result",
+                "migration_result",
+                "warp_exit_loc",
+                "warp_exit_colo",
+                "warp_status",
             )
 
         private fun directory(context: Context): File = File(context.applicationContext.noBackupFilesDir, "logs")
@@ -619,6 +683,28 @@ internal class AndroidLogStore internal constructor(
                     if (source.has(key) &&
                         ((source.opt(key) as? Number)?.toLong()?.takeIf { it >= 0 }) == null
                     ) {
+                        return false
+                    }
+                }
+                for ((key, values) in listOf(
+                    "helper_name" to HELPER_NAMES,
+                    "helper_protocol" to HELPER_PROTOCOLS,
+                    "helper_underlay_result" to HELPER_UNDERLAY_RESULTS,
+                    "helper_tunnel_result" to HELPER_TUNNEL_RESULTS,
+                    "warmup_result" to WARMUP_RESULTS,
+                    "migration_result" to MIGRATION_RESULTS,
+                    "warp_status" to WARP_STATUSES,
+                )) {
+                    if (source.has(key) && source.opt(key) !in values) return false
+                }
+                for ((key, pattern) in listOf(
+                    "helper_server_name" to HELPER_SERVER_NAME,
+                    "helper_endpoint" to HELPER_ENDPOINT,
+                    "helper_region" to HELPER_REGION,
+                    "warp_exit_loc" to WARP_LOC,
+                    "warp_exit_colo" to WARP_COLO,
+                )) {
+                    if (source.has(key) && (source.opt(key) as? String)?.let(pattern::matches) != true) {
                         return false
                     }
                 }

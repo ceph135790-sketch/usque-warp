@@ -80,6 +80,11 @@ class UsqueVpnService : VpnService() {
         private const val PHYSICAL_NETWORK_WAIT_MILLIS = 8_000L
         private val REGION_HANDOFF_LOG_PHASES =
             setOf(
+                "helper_selected",
+                "helper_underlay_started",
+                "helper_underlay_connected",
+                "helper_underlay_failed",
+                "warp_exit_observed",
                 "helper_connect_started",
                 "helper_tcp_connected",
                 "helper_connect_failed",
@@ -470,10 +475,17 @@ class UsqueVpnService : VpnService() {
         directAckUpdates: Long,
         directPtoCount: Long,
         directProbeResponses: Long,
+        metadataJson: String,
     ) {
         if (handoffPhase !in REGION_HANDOFF_LOG_PHASES) return
         mainHandler.post {
             if (destroyed || snapshotState.clearing) return@post
+            val metadata =
+                metadataJson.takeIf { it.length <= 8_192 }?.let {
+                    runCatching { JSONObject(it) }.getOrNull()
+                }
+            fun metadataValue(key: String): String? =
+                metadata?.optString(key)?.takeIf { it.isNotBlank() && it != "null" }
             recordLog(
                 event =
                     if (handoffPhase == "failed") {
@@ -497,6 +509,18 @@ class UsqueVpnService : VpnService() {
                 directAckUpdates = directAckUpdates,
                 directPtoCount = directPtoCount,
                 directProbeResponses = directProbeResponses,
+                helperName = metadataValue("helper_name"),
+                helperProtocol = metadataValue("helper_protocol"),
+                helperServerName = metadataValue("helper_server_name"),
+                helperEndpoint = metadataValue("helper_endpoint"),
+                helperRegion = metadataValue("helper_region"),
+                helperUnderlayResult = metadataValue("helper_underlay_result"),
+                helperTunnelResult = metadataValue("helper_tunnel_result"),
+                warmupResult = metadataValue("warmup_result"),
+                migrationResult = metadataValue("migration_result"),
+                warpExitLoc = metadataValue("warp_exit_loc"),
+                warpExitColo = metadataValue("warp_exit_colo"),
+                warpStatus = metadataValue("warp_status"),
             )
         }
     }
@@ -3580,6 +3604,18 @@ class UsqueVpnService : VpnService() {
         directAckUpdates: Long? = null,
         directPtoCount: Long? = null,
         directProbeResponses: Long? = null,
+        helperName: String? = null,
+        helperProtocol: String? = null,
+        helperServerName: String? = null,
+        helperEndpoint: String? = null,
+        helperRegion: String? = null,
+        helperUnderlayResult: String? = null,
+        helperTunnelResult: String? = null,
+        warmupResult: String? = null,
+        migrationResult: String? = null,
+        warpExitLoc: String? = null,
+        warpExitColo: String? = null,
+        warpStatus: String? = null,
         context: ServiceLogContext = currentLogContext(),
     ) {
         if (snapshotState.clearing) return
@@ -3605,6 +3641,18 @@ class UsqueVpnService : VpnService() {
             directAckUpdates,
             directPtoCount,
             directProbeResponses,
+            helperName,
+            helperProtocol,
+            helperServerName,
+            helperEndpoint,
+            helperRegion,
+            helperUnderlayResult,
+            helperTunnelResult,
+            warmupResult,
+            migrationResult,
+            warpExitLoc,
+            warpExitColo,
+            warpStatus,
         )
     }
 

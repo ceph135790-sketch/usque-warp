@@ -421,6 +421,49 @@ class AndroidLogStoreTest {
     }
 
     @Test
+    fun warmupPhasesSurviveDiagnosticFilteringAndReadableExport() {
+        val parent = Files.createTempDirectory("usque-warmup-log-test").toFile()
+        val directory = parent.resolve("json")
+        val textDirectory = parent.resolve("external/UsqueClone")
+        try {
+            val store =
+                AndroidLogStore(
+                    directory,
+                    Executor(Runnable::run),
+                    textDirectory = textDirectory,
+                )
+            val phases =
+                listOf(
+                    "warmup_started",
+                    "warmup_completed",
+                    "warmup_timed_out",
+                    "warmup_failed",
+                )
+            phases.forEach { handoffPhase ->
+                store.record(
+                    AndroidLogStore.Event.REGION_HANDOFF_PHASE,
+                    phase = "connectingH3",
+                    mode = "vpn",
+                    transport = "h3",
+                    handoffPhase = handoffPhase,
+                    handoffElapsedMs = 250,
+                    handoffTimeoutMs = 30_000,
+                )
+            }
+
+            val snapshot = store.capture().get()
+            val safe = AndroidLogStore.fromMap(snapshot.toMap())!!
+            val readable = textDirectory.resolve("connection-detail.txt").readText()
+            phases.forEach { phase ->
+                assertTrue(safe.lines.contains(phase))
+                assertTrue(readable.contains("handoff_phase=$phase"))
+            }
+        } finally {
+            parent.deleteRecursively()
+        }
+    }
+
+    @Test
     fun malformedOrUnknownLinesAreExcludedFromDiagnostics() {
         val directory = Files.createTempDirectory("usque-log-test").toFile()
         try {

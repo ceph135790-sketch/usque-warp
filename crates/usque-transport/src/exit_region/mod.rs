@@ -247,10 +247,10 @@ impl Round {
             } else {
                 2
             },
-            // The Exit Region H3 startup reserves up to 45 seconds
-            // after CONNECT-IP for Direct-path evidence and a 30-second
-            // stability window. Keep helper setup and CONNECT-IP time outside
-            // that validation budget; only Exit Region attempts are affected.
+            // H3 startup allows 8 seconds for connection establishment,
+            // 30 seconds for Direct-path validation, and 3 seconds of margin.
+            // Keep the existing 75/85-second attempt slices so VPN Gate,
+            // Proton/WireGuard and Helper setup retain time before H3 starts.
             slice: Duration::from_secs(if automatic { 75 } else { 85 }),
         }
     }
@@ -669,7 +669,7 @@ mod round_tests {
         let manual = Round::new(false, 0);
         assert_eq!(automatic.slice, Duration::from_secs(75));
         assert_eq!(manual.slice, Duration::from_secs(85));
-        assert!(automatic.slice > Duration::from_secs(45));
-        assert!(manual.slice > Duration::from_secs(45));
+        assert!(automatic.slice > Duration::from_secs(41));
+        assert!(manual.slice > Duration::from_secs(41));
     }
 }

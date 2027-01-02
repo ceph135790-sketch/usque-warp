@@ -80,6 +80,15 @@ class UsqueVpnService : VpnService() {
         private const val PHYSICAL_NETWORK_WAIT_MILLIS = 8_000L
         private val REGION_HANDOFF_LOG_PHASES =
             setOf(
+                "helper_connect_started",
+                "helper_tcp_connected",
+                "helper_connect_failed",
+                "helper_h2_started",
+                "helper_h2_accepted",
+                "helper_h2_failed",
+                "helper_geo_probe_started",
+                "helper_geo_probe_completed",
+                "helper_geo_probe_failed",
                 "connect_ip_accepted",
                 "direct_started",
                 "probe_created",

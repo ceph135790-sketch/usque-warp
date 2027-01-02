@@ -38,6 +38,8 @@ impl Helper {
 pub(crate) struct Setup {
     helper: Helper,
     observation: Option<Arc<ManualObservation>>,
+    protector: Arc<dyn SocketProtector>,
+    started_at: Instant,
 }
 
 #[derive(Default)]
@@ -47,11 +49,39 @@ struct ManualObservation {
 }
 
 impl Setup {
-    pub(super) fn new(helper: Helper, manual: bool) -> Self {
+    pub(super) fn new(
+        helper: Helper,
+        manual: bool,
+        protector: Arc<dyn SocketProtector>,
+    ) -> Self {
         Self {
             helper,
             observation: manual.then(Arc::default),
+            protector,
+            started_at: Instant::now(),
         }
+    }
+
+    fn record_phase(&self, phase: crate::socket::RegionHandoffLogPhase) {
+        self.protector
+            .record_region_handoff(crate::socket::RegionHandoffLogRecord {
+                phase,
+                elapsed_ms: self
+                    .started_at
+                    .elapsed()
+                    .as_millis()
+                    .min(u64::MAX as u128) as u64,
+                timeout_ms: 12_000,
+                direct_udp_datagrams: 0,
+                direct_quic_packets: 0,
+                direct_quic_rejected: 0,
+                helper_quic_packets: 0,
+                probe_packets_queued: 0,
+                direct_ack_bytes: 0,
+                direct_ack_updates: 0,
+                direct_pto_count: 0,
+                direct_probe_responses: 0,
+            });
     }
 
     /// Keep the lookup in the dial task, even when several H3 actors
@@ -67,6 +97,7 @@ impl Setup {
             .saturating_duration_since(Instant::now())
             .saturating_sub(Duration::from_secs(8))
             .min(Duration::from_secs(3));
+        self.record_phase(crate::socket::RegionHandoffLogPhase::HelperGeoProbeStarted);
         let country = tokio::time::timeout(
             budget,
             Box::pin(probe::helper_country(&self.helper, cancel)),
@@ -75,6 +106,11 @@ impl Setup {
         .ok()
         .flatten()
         .unwrap_or_default();
+        self.record_phase(if country.is_empty() {
+            crate::socket::RegionHandoffLogPhase::HelperGeoProbeFailed
+        } else {
+            crate::socket::RegionHandoffLogPhase::HelperGeoProbeCompleted
+        });
         check.measured.cancel();
         Some(country)
     }
@@ -105,6 +141,7 @@ impl Setup {
         cancel: &CancellationToken,
     ) -> Result<Arc<Relay>, TransportError> {
         let deadline = Instant::now() + Duration::from_secs(12);
+        self.record_phase(crate::socket::RegionHandoffLogPhase::HelperConnectStarted);
         let work = async {
             let tcp: TcpStream = match &self.helper {
                 Helper::Tunnel(network, _) => {
@@ -132,8 +169,18 @@ impl Setup {
                     Err(_) => return Err(RegionError::HelperUnavailable.into()),
                 },
             };
-            let tunnel =
-                crate::h2::connect_h2_over_helper(peer, sni, identity, tcp, cancel).await?;
+            self.record_phase(crate::socket::RegionHandoffLogPhase::HelperTcpConnected);
+            self.record_phase(crate::socket::RegionHandoffLogPhase::HelperH2Started);
+            let tunnel = match crate::h2::connect_h2_over_helper(peer, sni, identity, tcp, cancel).await {
+                Ok(tunnel) => {
+                    self.record_phase(crate::socket::RegionHandoffLogPhase::HelperH2Accepted);
+                    tunnel
+                }
+                Err(error) => {
+                    self.record_phase(crate::socket::RegionHandoffLogPhase::HelperH2Failed);
+                    return Err(error);
+                }
+            };
             let local_ip = if peer.is_ipv4() {
                 IpAddr::V4(identity.assigned_ipv4)
             } else {
@@ -161,14 +208,18 @@ impl Setup {
                 switched: CancellationToken::new(),
             }))
         };
-        tokio::select! {
+        let result = tokio::select! {
             biased;
             _ = cancel.cancelled() => Err(TransportError::TunnelClosed),
             result = tokio::time::timeout_at(deadline, work) => match result {
                 Err(_) => Err(RegionError::HelperUnavailable.into()),
                 Ok(result) => result,
             },
+        };
+        if result.is_err() {
+            self.record_phase(crate::socket::RegionHandoffLogPhase::HelperConnectFailed);
         }
+        result
     }
 }
 

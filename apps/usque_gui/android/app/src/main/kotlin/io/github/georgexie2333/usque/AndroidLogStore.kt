@@ -430,6 +430,15 @@ internal class AndroidLogStore internal constructor(
         private val ALLOWED_TRANSPORTS = setOf("h3", "h2", "HTTP/3", "HTTP/2")
         private val ALLOWED_HANDOFF_PHASES =
             setOf(
+                "helper_connect_started",
+                "helper_tcp_connected",
+                "helper_connect_failed",
+                "helper_h2_started",
+                "helper_h2_accepted",
+                "helper_h2_failed",
+                "helper_geo_probe_started",
+                "helper_geo_probe_completed",
+                "helper_geo_probe_failed",
                 "connect_ip_accepted",
                 "direct_started",
                 "probe_created",
@@ -474,6 +483,7 @@ internal class AndroidLogStore internal constructor(
 
         private fun directory(context: Context): File = File(context.applicationContext.noBackupFilesDir, "logs")
 
+        // App-specific external storage is writable without broad storage permissions.
         private fun textDirectory(context: Context): File =
             File(
                 context.applicationContext.getExternalFilesDir(null) ?: context.applicationContext.filesDir,

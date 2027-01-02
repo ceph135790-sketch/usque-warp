@@ -403,6 +403,15 @@ impl PreparedTcpSocket {
 /// handoff. Platforms may persist these in their native application logger.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegionHandoffLogPhase {
+    HelperConnectStarted,
+    HelperTcpConnected,
+    HelperConnectFailed,
+    HelperH2Started,
+    HelperH2Accepted,
+    HelperH2Failed,
+    HelperGeoProbeStarted,
+    HelperGeoProbeCompleted,
+    HelperGeoProbeFailed,
     ConnectIpAccepted,
     WarmupStarted,
     WarmupCompleted,
@@ -422,6 +431,15 @@ pub enum RegionHandoffLogPhase {
 impl RegionHandoffLogPhase {
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::HelperConnectStarted => "helper_connect_started",
+            Self::HelperTcpConnected => "helper_tcp_connected",
+            Self::HelperConnectFailed => "helper_connect_failed",
+            Self::HelperH2Started => "helper_h2_started",
+            Self::HelperH2Accepted => "helper_h2_accepted",
+            Self::HelperH2Failed => "helper_h2_failed",
+            Self::HelperGeoProbeStarted => "helper_geo_probe_started",
+            Self::HelperGeoProbeCompleted => "helper_geo_probe_completed",
+            Self::HelperGeoProbeFailed => "helper_geo_probe_failed",
             Self::ConnectIpAccepted => "connect_ip_accepted",
             Self::WarmupStarted => "warmup_started",
             Self::WarmupCompleted => "warmup_completed",

@@ -626,7 +626,7 @@ impl Attempt<'_> {
             .profile
             .active_region()
             .is_some_and(|region| !region.automatic());
-        let setup = Arc::new(relay::Setup::new(helper, manual));
+        let setup = Arc::new(relay::Setup::new(helper, manual, self.protector.clone()));
         let identity = self
             .identity
             .on_route(Some(RegionRoute::Relay(setup.clone())));

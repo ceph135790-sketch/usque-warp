@@ -50,6 +50,7 @@ struct ManualObservation {
 }
 
 impl Setup {
+    #[cfg(test)]
     pub(super) fn new(helper: Helper, manual: bool, protector: Arc<dyn SocketProtector>) -> Self {
         let started_at = Instant::now();
         let log_metadata = Arc::new(std::sync::Mutex::new(Default::default()));

@@ -254,10 +254,8 @@ impl Attempt<'_> {
             crate::socket::RegionHandoffLogPhase::HelperUnderlayConnected,
         );
         let helper = Helper::Tunnel(Box::new(temporary.internal_network()), None);
-        let result = Box::pin(
-            self.dial_target(helper, Arc::clone(&metadata), helper_started_at),
-        )
-        .await;
+        let result =
+            Box::pin(self.dial_target(helper, Arc::clone(&metadata), helper_started_at)).await;
         temporary.shutdown().await;
         result
     }

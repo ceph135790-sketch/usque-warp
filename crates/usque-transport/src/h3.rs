@@ -1317,11 +1317,14 @@ async fn drive_h3_actor(
             direct_warmup = None;
             if let Some(handoff) = region_handoff.as_ref() {
                 update_region_handoff_metadata(handoff, |metadata| {
-                    metadata.warmup_result = Some(match phase {
-                        RegionHandoffLogPhase::WarmupCompleted => "completed",
-                        RegionHandoffLogPhase::WarmupTimedOut => "timed_out",
-                        _ => "failed",
-                    }.to_owned());
+                    metadata.warmup_result = Some(
+                        match phase {
+                            RegionHandoffLogPhase::WarmupCompleted => "completed",
+                            RegionHandoffLogPhase::WarmupTimedOut => "timed_out",
+                            _ => "failed",
+                        }
+                        .to_owned(),
+                    );
                 });
                 publish_region_handoff_log(
                     region_handoff_logger.as_ref(),

@@ -180,7 +180,10 @@ mod tests {
         direct.apply_region_transport();
         assert_eq!(direct.transport, original_direct.transport);
         assert_eq!(direct.data_plane, original_direct.data_plane);
-        assert_eq!(direct.masque_connections, original_direct.masque_connections);
+        assert_eq!(
+            direct.masque_connections,
+            original_direct.masque_connections
+        );
 
         let mut chain = Profile {
             transport: TransportPolicy::Http2,

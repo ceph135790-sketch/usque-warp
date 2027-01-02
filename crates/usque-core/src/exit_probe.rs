@@ -53,7 +53,9 @@ impl<'a> Trace<'a> {
             }),
             colo: field("colo=").filter(|colo| {
                 (3..=4).contains(&colo.len())
-                    && colo.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+                    && colo
+                        .bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
             }),
             warp: matches!(field("warp="), Some("on" | "plus")),
         })
@@ -221,7 +223,10 @@ mod tests {
         .unwrap();
         assert_eq!((calls.get(), started.elapsed()), (2, Duration::ZERO));
         assert_eq!(exit.ipv4_location.as_ref().unwrap().country_code, "JP");
-        assert_eq!(exit.ipv4_location.as_ref().unwrap().colo.as_deref(), Some("NRT"));
+        assert_eq!(
+            exit.ipv4_location.as_ref().unwrap().colo.as_deref(),
+            Some("NRT")
+        );
         assert!(!exit.ipv4_location.as_ref().unwrap().warp);
         assert_eq!(exit.ipv6_location.as_ref().unwrap().country_code, "SG");
         assert!(exit.ipv6_location.as_ref().unwrap().warp);

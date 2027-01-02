@@ -487,8 +487,7 @@ pub struct RegionHandoffLogMetadata {
     pub warp_status: Option<String>,
 }
 
-pub(crate) type SharedRegionHandoffLogMetadata =
-    Arc<Mutex<RegionHandoffLogMetadata>>;
+pub(crate) type SharedRegionHandoffLogMetadata = Arc<Mutex<RegionHandoffLogMetadata>>;
 
 /// Structured handoff event with bounded counters and credential-free context.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -523,11 +523,16 @@ fn helper_log_metadata(
                 .filter(|name| !name.is_empty())
         });
     let helper_region = server
-        .and_then(|server| match (server.country_name.as_deref(), server.country_code.as_deref()) {
-            (Some(name), Some(code)) => Some(format!("{name} ({code})")),
-            (Some(name), None) => Some(name.to_owned()),
-            (None, Some(code)) => Some(code.to_owned()),
-            (None, None) => None,
+        .and_then(|server| {
+            match (
+                server.country_name.as_deref(),
+                server.country_code.as_deref(),
+            ) {
+                (Some(name), Some(code)) => Some(format!("{name} ({code})")),
+                (Some(name), None) => Some(name.to_owned()),
+                (None, Some(code)) => Some(code.to_owned()),
+                (None, None) => None,
+            }
         })
         .or_else(|| target_country.map(str::to_owned));
     crate::socket::RegionHandoffLogMetadata {
@@ -652,7 +657,10 @@ impl Attempt<'_> {
         }
         let helper_started_at = Instant::now();
         let helper_timeout = self.deadline.saturating_duration_since(helper_started_at);
-        let target_country = self.profile.active_region().and_then(|region| region.target_country());
+        let target_country = self
+            .profile
+            .active_region()
+            .and_then(|region| region.target_country());
         let metadata = Arc::new(std::sync::Mutex::new(helper_log_metadata(
             &prepared,
             selection.selected_server.as_ref(),
@@ -711,7 +719,8 @@ impl Attempt<'_> {
                 return Err(match error {
                     crate::tcp::DialError::Rejected(407) => RegionError::HelperRejected,
                     _ => RegionError::HelperUnavailable,
-                }.into());
+                }
+                .into());
             }
             update_helper_underlay_result(&metadata, "connected");
             record_helper_phase(

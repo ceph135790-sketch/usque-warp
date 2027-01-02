@@ -66,7 +66,10 @@ impl Setup {
         }
     }
 
-    fn update_log_metadata(&self, update: impl FnOnce(&mut crate::socket::RegionHandoffLogMetadata)) {
+    fn update_log_metadata(
+        &self,
+        update: impl FnOnce(&mut crate::socket::RegionHandoffLogMetadata),
+    ) {
         if let Ok(mut metadata) = self.log_metadata.lock() {
             update(&mut metadata);
         }
@@ -498,9 +501,7 @@ pub(crate) struct Relay {
 }
 
 impl Relay {
-    pub(crate) fn log_metadata_handle(
-        &self,
-    ) -> crate::socket::SharedRegionHandoffLogMetadata {
+    pub(crate) fn log_metadata_handle(&self) -> crate::socket::SharedRegionHandoffLogMetadata {
         Arc::clone(&self.log_metadata)
     }
 

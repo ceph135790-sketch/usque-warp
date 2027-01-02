@@ -839,7 +839,7 @@ impl Attempt<'_> {
             .profile
             .active_region()
             .is_some_and(|region| !region.automatic());
-        let setup = Arc::new(relay::Setup::new(
+        let setup = Arc::new(relay::Setup::new_with_metadata(
             helper,
             manual,
             self.protector.clone(),

@@ -352,6 +352,7 @@ mod tests {
                 },
                 store: CatalogueStore::new(Path::new("unused")),
                 manual: None,
+                manual_summary: None,
                 #[cfg(feature = "wireguard")]
                 accounts: None,
                 check: ExitCheck::default(),

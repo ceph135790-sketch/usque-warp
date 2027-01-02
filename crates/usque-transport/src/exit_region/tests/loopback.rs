@@ -516,9 +516,14 @@ async fn ipv6_h3_underlay_carries_target_h3_and_stops_before_admission() {
     private.endpoint.ipv6 = std::net::Ipv6Addr::LOCALHOST;
     private.endpoint.port = first.port();
     let test = async {
-        let target = Box::pin(attempt.dial_via_preset(&private, protector))
-            .await
-            .unwrap();
+        let target = Box::pin(attempt.dial_via_preset(
+            &private,
+            protector,
+            usque_core::EndpointPresetRegion::Us,
+            "us.v6.free.orangesky.dev",
+        ))
+        .await
+        .unwrap();
         let accepted = attempt.admit(target);
         assert_eq!(accepted.source, "ipv6");
         assert!(accepted.is_alive());

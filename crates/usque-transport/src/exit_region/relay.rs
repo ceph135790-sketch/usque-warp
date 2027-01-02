@@ -54,6 +54,16 @@ impl Setup {
         helper: Helper,
         manual: bool,
         protector: Arc<dyn SocketProtector>,
+    ) -> Self {
+        let started_at = Instant::now();
+        let log_metadata = Arc::new(std::sync::Mutex::new(Default::default()));
+        Self::new_with_metadata(helper, manual, protector, started_at, log_metadata)
+    }
+
+    pub(super) fn new_with_metadata(
+        helper: Helper,
+        manual: bool,
+        protector: Arc<dyn SocketProtector>,
         started_at: Instant,
         log_metadata: crate::socket::SharedRegionHandoffLogMetadata,
     ) -> Self {

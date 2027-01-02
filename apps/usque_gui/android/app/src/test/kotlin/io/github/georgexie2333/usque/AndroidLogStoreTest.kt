@@ -379,6 +379,14 @@ class AndroidLogStoreTest {
                 directProbeResponses = 3,
             )
             store.record(
+                AndroidLogStore.Event.REGION_HANDOFF_PHASE,
+                mode = "vpn",
+                transport = "h2",
+                handoffPhase = "helper_h2_accepted",
+                handoffElapsedMs = 180,
+                handoffTimeoutMs = 12_000,
+            )
+            store.record(
                 AndroidLogStore.Event.CONNECTION_FAILED,
                 phase = "error",
                 mode = "vpn",
@@ -391,6 +399,7 @@ class AndroidLogStoreTest {
             val readable = textFile.readText()
             assertTrue(readable.contains("REGION_HANDOFF_PHASE"))
             assertTrue(readable.contains("handoff_phase=direct_progress"))
+            assertTrue(readable.contains("handoff_phase=helper_h2_accepted"))
             assertTrue(readable.contains("direct_udp_datagrams=16"))
             assertTrue(readable.contains("direct_quic_packets=8"))
             assertTrue(readable.contains("direct_quic_rejected=8"))

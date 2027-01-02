@@ -171,7 +171,8 @@ impl Setup {
             };
             self.record_phase(crate::socket::RegionHandoffLogPhase::HelperTcpConnected);
             self.record_phase(crate::socket::RegionHandoffLogPhase::HelperH2Started);
-            let tunnel = match crate::h2::connect_h2_over_helper(peer, sni, identity, tcp, cancel).await {
+            let tunnel =
+                match crate::h2::connect_h2_over_helper(peer, sni, identity, tcp, cancel).await {
                 Ok(tunnel) => {
                     self.record_phase(crate::socket::RegionHandoffLogPhase::HelperH2Accepted);
                     tunnel

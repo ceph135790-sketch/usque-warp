@@ -308,9 +308,9 @@ internal class AndroidLogStore internal constructor(
                             val textCleared =
                                 textDirectory?.let { target ->
                                     withDirectoryLock(target) {
-                                    val active = textLogFile(target)
-                                    !active.exists() || active.delete()
-                                }
+                                        val active = textLogFile(target)
+                                        !active.exists() || active.delete()
+                                    }
                             } ?: true
                             jsonCleared && textCleared
                         }.getOrDefault(false)

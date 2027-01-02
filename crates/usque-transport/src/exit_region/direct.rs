@@ -128,9 +128,7 @@ pub(super) fn helper_endpoints(prepared: &PreparedProfile) -> Result<Vec<Endpoin
             p.candidates.iter().map(|c| c.endpoint.clone()).collect()
         }
         Some(ValidatedProfile::WireGuard(p)) => vec![p.endpoint.clone()],
-        Some(ValidatedProfile::Proxy(p)) if p.protocol == ChainProtocol::Socks5 => {
-            vec![p.endpoint.clone()]
-        }
+        Some(ValidatedProfile::Proxy(p)) => vec![p.endpoint.clone()],
         _ => return Err(RegionError::MissingHelper),
     })
 }
@@ -359,7 +357,7 @@ impl TcpDialer for Access {
         cancel: &CancellationToken,
         class: FlowClass,
     ) -> Result<TcpStream, DialError> {
-        if !matches!(class, FlowClass::TunnelCarrier | FlowClass::UdpControl) {
+        if !matches!(class, FlowClass::TunnelCarrier | FlowClass::UdpControl | FlowClass::Business) {
             return Err(DialError::InvalidTarget);
         }
         let peer = target.socket_address().ok_or(DialError::InvalidTarget)?;

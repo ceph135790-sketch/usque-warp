@@ -357,8 +357,8 @@ class AndroidLogStoreTest {
             val store =
                 AndroidLogStore(
                     directory,
-                Executor(Runnable::run),
-                textDirectory = textDirectory,
+                    Executor(Runnable::run),
+                    textDirectory = textDirectory,
             )
             store.record(
                 AndroidLogStore.Event.REGION_HANDOFF_PHASE,

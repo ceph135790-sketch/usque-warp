@@ -128,14 +128,14 @@ async fn a_denied_physical_grant_is_terminal_and_never_exposes_the_error_text() 
             _: u64,
             dns: bool,
         ) -> Result<DirectEgressLease, String> {
-            assert_eq!(remote, "10.8.0.2:1080".parse().unwrap());
+            assert_eq!(remote, "8.8.8.8:1080".parse().unwrap());
             assert_eq!(protocol, DirectProtocol::Tcp);
             assert!(!dns);
             self.0.fetch_add(1, Ordering::Relaxed);
             Err("private helper 10.8.0.2 denied".into())
         }
     }
-    let prepared = helper_at("10.8.0.2", 1080);
+    let prepared = helper_at("8.8.8.8", 1080);
     let summary = prepared.summary.as_ref().unwrap().server_summary();
     let (profile, mut identity) = manual_profile(&prepared, 443);
     identity

@@ -60,10 +60,12 @@ jobs:
           printf '%s' "$CLONE_KEYSTORE_BASE64" | base64 --decode > "$keystore"
           chmod 600 "$keystore"
           keytool -list -keystore "$keystore" -storepass "$CLONE_STORE_PASSWORD" -alias "$CLONE_KEY_ALIAS" >/dev/null
-          echo "USQUE_ANDROID_KEYSTORE=$keystore" >> "$GITHUB_ENV"
-          echo "USQUE_ANDROID_STORE_PASSWORD=$CLONE_STORE_PASSWORD" >> "$GITHUB_ENV"
-          echo "USQUE_ANDROID_KEY_ALIAS=$CLONE_KEY_ALIAS" >> "$GITHUB_ENV"
-          echo "USQUE_ANDROID_KEY_PASSWORD=$CLONE_KEY_PASSWORD" >> "$GITHUB_ENV"
+          {
+            echo "USQUE_ANDROID_KEYSTORE=$keystore"
+            echo "USQUE_ANDROID_STORE_PASSWORD=$CLONE_STORE_PASSWORD"
+            echo "USQUE_ANDROID_KEY_ALIAS=$CLONE_KEY_ALIAS"
+            echo "USQUE_ANDROID_KEY_PASSWORD=$CLONE_KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
 
       - name: Install Java
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -124,7 +126,10 @@ jobs:
           printf '%s\n' "$signer_output"
           actual="$(sed -nE 's/.*certificate SHA-256 digest: *([0-9A-Fa-f:]+).*/\1/p' <<<"$signer_output" | head -n1 | tr -d ':' | tr '[:upper:]' '[:lower:]')"
           expected="$(tr -d ':' <<<"$ANDROID_CLONE_SIGNER_SHA256" | tr '[:upper:]' '[:lower:]')"
-          test -n "$actual" && test "$actual" = "$expected" || { echo "APK signer does not match the persistent Redmi clone identity." >&2; exit 1; }
+          if [[ -z "$actual" || "$actual" != "$expected" ]]; then
+            echo "APK signer does not match the persistent Redmi clone identity." >&2
+            exit 1
+          fi
           entries="$RUNNER_TEMP/redmi2-clone.entries"
           unzip -Z1 "$apk" > "$entries"
           actual_abis="$(sed -nE 's#^lib/([^/]+)/.*#\1#p' "$entries" | sort -u | paste -sd ' ' -)"

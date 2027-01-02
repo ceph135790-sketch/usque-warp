@@ -799,6 +799,8 @@ fn spawn_exit_probe(context: &GateContext, tunnel: &DataPlaneRuntime, profile: &
     let status = Arc::clone(&context.snapshot);
     let region_logger = Arc::clone(&context.region_logger);
     let region_enabled = profile.active_region().is_some();
+    let region_exit_logged = Arc::new(AtomicBool::new(false));
+    let region_exit_logged_callback = Arc::clone(&region_exit_logged);
     let gate_generation = profile
         .chain_enabled()
         .then(|| tunnel.gate_status().generation);
@@ -814,9 +816,19 @@ fn spawn_exit_probe(context: &GateContext, tunnel: &DataPlaneRuntime, profile: &
                     })
                 })
             {
-                if region_enabled {
-                    if let Some(location) = exit.primary_location() {
-                        region_logger.record_region_handoff(
+                if region_enabled
+                    && !region_exit_logged_callback.load(std::sync::atomic::Ordering::Acquire)
+                    && let Some(location) = exit.primary_location()
+                    && region_exit_logged_callback
+                        .compare_exchange(
+                            false,
+                            true,
+                            std::sync::atomic::Ordering::AcqRel,
+                            std::sync::atomic::Ordering::Acquire,
+                        )
+                        .is_ok()
+                {
+                    region_logger.record_region_handoff(
                             usque_transport::RegionHandoffLogRecord {
                                 phase: usque_transport::RegionHandoffLogPhase::WarpExitObserved,
                                 elapsed_ms: 0,
@@ -843,7 +855,6 @@ fn spawn_exit_probe(context: &GateContext, tunnel: &DataPlaneRuntime, profile: &
                                 },
                             },
                         );
-                    }
                 }
                 apply_exit(&mut snapshot, exit);
             }

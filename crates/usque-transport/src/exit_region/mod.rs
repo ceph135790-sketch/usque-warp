@@ -483,7 +483,6 @@ async fn connect_round(
 fn helper_log_metadata(
     prepared: &PreparedProfile,
     server: Option<&ServerSummary>,
-    target_country: Option<&str>,
 ) -> crate::socket::RegionHandoffLogMetadata {
     use usque_core::chain_exit::{ChainProtocol, ChainSource};
 
@@ -522,19 +521,17 @@ fn helper_log_metadata(
                 .map(|server| server.hostname.as_str())
                 .filter(|name| !name.is_empty())
         });
-    let helper_region = server
-        .and_then(|server| {
-            match (
-                server.country_name.as_deref(),
-                server.country_code.as_deref(),
-            ) {
-                (Some(name), Some(code)) => Some(format!("{name} ({code})")),
-                (Some(name), None) => Some(name.to_owned()),
-                (None, Some(code)) => Some(code.to_owned()),
-                (None, None) => None,
-            }
-        })
-        .or_else(|| target_country.map(str::to_owned));
+    let helper_region = server.and_then(|server| {
+        match (
+            server.country_name.as_deref(),
+            server.country_code.as_deref(),
+        ) {
+            (Some(name), Some(code)) => Some(format!("{name} ({code})")),
+            (Some(name), None) => Some(name.to_owned()),
+            (None, Some(code)) => Some(code.to_owned()),
+            (None, None) => None,
+        }
+    });
     crate::socket::RegionHandoffLogMetadata {
         helper_name: Some(helper_name.to_owned()),
         helper_protocol: Some(helper_protocol.to_owned()),
@@ -657,14 +654,9 @@ impl Attempt<'_> {
         }
         let helper_started_at = Instant::now();
         let helper_timeout = self.deadline.saturating_duration_since(helper_started_at);
-        let target_country = self
-            .profile
-            .active_region()
-            .and_then(|region| region.target_country());
         let metadata = Arc::new(std::sync::Mutex::new(helper_log_metadata(
             &prepared,
             selection.selected_server.as_ref(),
-            target_country,
         )));
         record_helper_phase(
             self.protector.as_ref(),

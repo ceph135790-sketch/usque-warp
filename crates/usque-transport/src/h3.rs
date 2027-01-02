@@ -1242,7 +1242,10 @@ async fn drive_h3_actor(
     let mut peer_settings_recorded = false;
     let mut ready = false;
     let mut control = ConnectIpControlPlane::new(control_tx);
-    let mut region_handoff = region_relay.as_ref().map(|_| RegionHandoff::default());
+    let mut region_handoff = region_relay.as_ref().map(|relay| RegionHandoff {
+        log_metadata: Some(relay.log_metadata_handle()),
+        ..RegionHandoff::default()
+    });
     let mut direct_relay_started = false;
     let mut pending_batch: Option<OutgoingBatch> = None;
     let mut wire_datagrams = VecDeque::with_capacity(MAX_PENDING_WIRE_DATAGRAMS);
@@ -1313,6 +1316,13 @@ async fn drive_h3_actor(
         if let Some(phase) = warmup_outcome {
             direct_warmup = None;
             if let Some(handoff) = region_handoff.as_ref() {
+                update_region_handoff_metadata(handoff, |metadata| {
+                    metadata.warmup_result = Some(match phase {
+                        RegionHandoffLogPhase::WarmupCompleted => "completed",
+                        RegionHandoffLogPhase::WarmupTimedOut => "timed_out",
+                        _ => "failed",
+                    }.to_owned());
+                });
                 publish_region_handoff_log(
                     region_handoff_logger.as_ref(),
                     handoff,
@@ -1331,6 +1341,9 @@ async fn drive_h3_actor(
             relay.begin_direct();
             direct_relay_started = true;
             if let Some(handoff) = region_handoff.as_ref() {
+                update_region_handoff_metadata(handoff, |metadata| {
+                    metadata.migration_result = Some("validating_direct".to_owned());
+                });
                 publish_region_handoff_log(
                     region_handoff_logger.as_ref(),
                     handoff,
@@ -1517,6 +1530,9 @@ async fn drive_h3_actor(
                     );
                     let warmup_error = if let Some(warmup) = direct_warmup.as_mut() {
                         warmup.start();
+                        update_region_handoff_metadata(handoff, |metadata| {
+                            metadata.warmup_result = Some("started".to_owned());
+                        });
                         publish_region_handoff_log(
                             region_handoff_logger.as_ref(),
                             handoff,
@@ -1534,6 +1550,9 @@ async fn drive_h3_actor(
                     if let Some(error) = warmup_error {
                         tracing::warn!(%error, "Exit Region Direct QUIC Warm Up could not send its initial flight; proceeding to Direct verification");
                         direct_warmup = None;
+                        update_region_handoff_metadata(handoff, |metadata| {
+                            metadata.warmup_result = Some("failed".to_owned());
+                        });
                         publish_region_handoff_log(
                             region_handoff_logger.as_ref(),
                             handoff,
@@ -1541,6 +1560,9 @@ async fn drive_h3_actor(
                             Instant::now(),
                         );
                     } else if direct_warmup.is_none() {
+                        update_region_handoff_metadata(handoff, |metadata| {
+                            metadata.warmup_result = Some("unavailable".to_owned());
+                        });
                         publish_region_handoff_log(
                             region_handoff_logger.as_ref(),
                             handoff,
@@ -1560,6 +1582,9 @@ async fn drive_h3_actor(
                     if handoff.deadline.is_some_and(|deadline| now >= deadline)
                         && !handoff.is_stable(now)
                     {
+                        update_region_handoff_metadata(handoff, |metadata| {
+                            metadata.migration_result = Some("failed".to_owned());
+                        });
                         publish_region_handoff_log(
                             region_handoff_logger.as_ref(),
                             handoff,
@@ -1673,6 +1698,9 @@ async fn drive_h3_actor(
                             .expect("an active region handoff retains its helper");
                         relay.switch_to_local(&io_cancel).await?;
                         handoff.completed = true;
+                        update_region_handoff_metadata(handoff, |metadata| {
+                            metadata.migration_result = Some("success".to_owned());
+                        });
                         publish_region_handoff_log(
                             region_handoff_logger.as_ref(),
                             handoff,
@@ -1866,6 +1894,9 @@ async fn drive_h3_actor(
                                     tracing::warn!(%error, "Exit Region Direct QUIC Warm Up packet rejected; continuing with Direct verification");
                                     direct_warmup = None;
                                     if let Some(handoff) = region_handoff.as_ref() {
+                                        update_region_handoff_metadata(handoff, |metadata| {
+                                            metadata.warmup_result = Some("failed".to_owned());
+                                        });
                                         publish_region_handoff_log(
                                             region_handoff_logger.as_ref(),
                                             handoff,
@@ -2266,6 +2297,11 @@ fn publish_region_handoff_log(
             .as_millis()
             .min(u64::MAX as u128) as u64
     });
+    let metadata = handoff
+        .log_metadata
+        .as_ref()
+        .and_then(|shared| shared.lock().ok().map(|metadata| metadata.clone()))
+        .unwrap_or_default();
     logger.record_region_handoff(RegionHandoffLogRecord {
         phase,
         elapsed_ms,
@@ -2279,11 +2315,24 @@ fn publish_region_handoff_log(
         direct_ack_updates: handoff.direct_ack_updates,
         direct_pto_count: handoff.direct_pto_count.unwrap_or_default(),
         direct_probe_responses: handoff.direct_probe_responses,
+        metadata,
     });
+}
+
+fn update_region_handoff_metadata(
+    handoff: &RegionHandoff,
+    update: impl FnOnce(&mut crate::socket::RegionHandoffLogMetadata),
+) {
+    if let Some(shared) = &handoff.log_metadata
+        && let Ok(mut metadata) = shared.lock()
+    {
+        update(&mut metadata);
+    }
 }
 
 #[derive(Default)]
 struct RegionHandoff {
+    log_metadata: Option<crate::socket::SharedRegionHandoffLogMetadata>,
     started_at: Option<Instant>,
     deadline: Option<Instant>,
     next_probe_at: Option<Instant>,

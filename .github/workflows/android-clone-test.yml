@@ -1,6 +1,13 @@
 name: Android clone — permanently signed test APK
 
 on:
+  # workflow_dispatch is available once this workflow is also on the default branch.
+  # Until then, a deliberate request-file push on the feature branch is the safe entry point.
+  push:
+    branches:
+      - feature/region-handoff-stage1
+    paths:
+      - .github/workflows/android-clone-test.request
   workflow_dispatch:
     inputs:
       confirm:
@@ -19,7 +26,7 @@ concurrency:
 jobs:
   android-arm64:
     name: Redmi 2 clone — ARM64 signed APK
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.confirm && github.ref == 'refs/heads/feature/region-handoff-stage1' }}
+    if: ${{ github.ref == 'refs/heads/feature/region-handoff-stage1' && ((github.event_name == 'workflow_dispatch' && inputs.confirm) || github.event_name == 'push') }}
     runs-on: ubuntu-24.04
     environment: redmi2-clone-signing
     timeout-minutes: 180
@@ -47,6 +54,17 @@ jobs:
           set -euo pipefail
           test "$GITHUB_REF" = "refs/heads/feature/region-handoff-stage1"
           test "$GITHUB_SHA" = "$(git rev-parse HEAD)"
+
+      - name: Validate explicit signing request
+        if: ${{ github.event_name == 'push' }}
+        run: |
+          set -euo pipefail
+          request_file=.github/workflows/android-clone-test.request
+          test -s "$request_file"
+          grep -Fxq "build-redmi2-clone-arm64" "$request_file"
+          test "$(grep -c '^request-id=' "$request_file")" -eq 1
+          request_id="$(sed -n 's/^request-id=//p' "$request_file")"
+          [[ "$request_id" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{7,63}$ ]]
 
       - name: Validate persistent signing inputs
         run: |

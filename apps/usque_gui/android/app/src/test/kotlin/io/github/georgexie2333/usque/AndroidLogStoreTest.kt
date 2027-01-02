@@ -359,7 +359,7 @@ class AndroidLogStoreTest {
                     directory,
                     Executor(Runnable::run),
                     textDirectory = textDirectory,
-            )
+                )
             store.record(
                 AndroidLogStore.Event.REGION_HANDOFF_PHASE,
                 phase = "connectingH3",

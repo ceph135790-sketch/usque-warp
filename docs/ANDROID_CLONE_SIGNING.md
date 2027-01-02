@@ -41,7 +41,20 @@ Add the environment variable `ANDROID_CLONE_SIGNER_SHA256` with the fingerprint 
 
 ## Build
 
-Select the `feature/region-handoff-stage1` branch in Actions → **Android clone — permanently signed test APK**, tick the confirmation input and run it. The workflow is deliberately restricted to that branch and uses the protected environment. It will fail closed if any signing input is missing or if the resulting certificate differs from the pinned fingerprint.
+The signing workflow is restricted to `feature/region-handoff-stage1` and uses the protected `redmi2-clone-signing` environment. It fails closed if any signing input is missing or if the resulting certificate differs from the pinned fingerprint.
+
+### Start a build without merging into the default branch
+
+GitHub's manual `workflow_dispatch` entry point is only available after the workflow file is present on the repository's default branch. To keep `main` untouched, the feature branch also supports an explicit request-file push. **Do not create this file until a signed APK build is actually wanted.**
+
+Create `.github/workflows/android-clone-test.request` on `feature/region-handoff-stage1` with exactly these two lines:
+
+```text
+build-redmi2-clone-arm64
+request-id=redmi2-2027-01-02-01
+```
+
+Committing that file triggers the permanent-signed ARM64 build. For a later build, update the `request-id` to a new unique value (for example, increment the suffix) and commit the change. Editing other files does not trigger this workflow. The request ID must contain 8–64 letters, digits, dots, underscores or hyphens, beginning with a letter or digit.
 
 The pull-request Build workflow continues to use a disposable CI-only signer. Its APK is for packaging validation only and is not update-compatible with the permanent clone. Install only the artifact from the permanently signed workflow when testing upgrade persistence.
 

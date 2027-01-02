@@ -311,7 +311,7 @@ internal class AndroidLogStore internal constructor(
                                         val active = textLogFile(target)
                                         !active.exists() || active.delete()
                                     }
-                            } ?: true
+                                } ?: true
                             jsonCleared && textCleared
                         }.getOrDefault(false)
                     synchronized(lock) {

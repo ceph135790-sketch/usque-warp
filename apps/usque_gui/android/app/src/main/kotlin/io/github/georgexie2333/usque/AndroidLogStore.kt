@@ -145,15 +145,15 @@ internal class AndroidLogStore internal constructor(
         directProbeResponses?.takeIf { it >= 0 }?.let { entry.put("direct_probe_responses", it) }
         helperName?.takeIf(HELPER_NAMES::contains)?.let { entry.put("helper_name", it) }
         helperProtocol?.takeIf(HELPER_PROTOCOLS::contains)?.let { entry.put("helper_protocol", it) }
-        helperServerName?.takeIf(HELPER_SERVER_NAME.matches(it))?.let { entry.put("helper_server_name", it) }
-        helperEndpoint?.takeIf(HELPER_ENDPOINT.matches(it))?.let { entry.put("helper_endpoint", it) }
-        helperRegion?.takeIf(HELPER_REGION.matches(it))?.let { entry.put("helper_region", it) }
+        helperServerName?.takeIf { HELPER_SERVER_NAME.matches(it) }?.let { entry.put("helper_server_name", it) }
+        helperEndpoint?.takeIf { HELPER_ENDPOINT.matches(it) }?.let { entry.put("helper_endpoint", it) }
+        helperRegion?.takeIf { HELPER_REGION.matches(it) }?.let { entry.put("helper_region", it) }
         helperUnderlayResult?.takeIf(HELPER_UNDERLAY_RESULTS::contains)?.let { entry.put("helper_underlay_result", it) }
         helperTunnelResult?.takeIf(HELPER_TUNNEL_RESULTS::contains)?.let { entry.put("helper_tunnel_result", it) }
         warmupResult?.takeIf(WARMUP_RESULTS::contains)?.let { entry.put("warmup_result", it) }
         migrationResult?.takeIf(MIGRATION_RESULTS::contains)?.let { entry.put("migration_result", it) }
-        warpExitLoc?.takeIf(WARP_LOC.matches(it))?.let { entry.put("warp_exit_loc", it) }
-        warpExitColo?.takeIf(WARP_COLO.matches(it))?.let { entry.put("warp_exit_colo", it) }
+        warpExitLoc?.takeIf { WARP_LOC.matches(it) }?.let { entry.put("warp_exit_loc", it) }
+        warpExitColo?.takeIf { WARP_COLO.matches(it) }?.let { entry.put("warp_exit_colo", it) }
         warpStatus?.takeIf(WARP_STATUSES::contains)?.let { entry.put("warp_status", it) }
         val line = (entry.toString() + "\n").toByteArray(Charsets.UTF_8)
         if (line.size > MAX_EVENT_BYTES) {

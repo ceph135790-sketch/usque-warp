@@ -377,6 +377,32 @@ class AndroidLogStoreTest {
                 directAckUpdates = 9,
                 directPtoCount = 0,
                 directProbeResponses = 3,
+                helperName = "Proton VPN",
+                helperProtocol = "wireguard",
+                helperServerName = "pl-1.protonvpn.net",
+                helperEndpoint = "185.159.157.1:51820",
+                helperRegion = "Poland (PL)",
+                helperUnderlayResult = "connected",
+                helperTunnelResult = "connected",
+                warmupResult = "timed_out",
+                migrationResult = "success",
+                warpExitLoc = "JP",
+                warpExitColo = "NRT",
+                warpStatus = "on",
+            )
+            store.record(
+                AndroidLogStore.Event.REGION_HANDOFF_PHASE,
+                mode = "vpn",
+                transport = "h3",
+                handoffPhase = "warp_exit_observed",
+                helperName = "Bearer_private_token",
+                helperProtocol = "unknown",
+                helperServerName = "bad host; token",
+                helperEndpoint = "private endpoint",
+                helperRegion = "private token",
+                warpExitLoc = "Japan",
+                warpExitColo = "Narita",
+                warpStatus = "true",
             )
             store.record(
                 AndroidLogStore.Event.REGION_HANDOFF_PHASE,
@@ -408,6 +434,22 @@ class AndroidLogStoreTest {
             assertTrue(readable.contains("direct_ack_updates=9"))
             assertTrue(readable.contains("direct_pto_count=0"))
             assertTrue(readable.contains("direct_probe_responses=3"))
+            assertTrue(readable.contains("helper_name=Proton VPN"))
+            assertTrue(readable.contains("helper_protocol=wireguard"))
+            assertTrue(readable.contains("helper_server_name=pl-1.protonvpn.net"))
+            assertTrue(readable.contains("helper_endpoint=185.159.157.1:51820"))
+            assertTrue(readable.contains("helper_region=Poland (PL)"))
+            assertTrue(readable.contains("helper_underlay_result=connected"))
+            assertTrue(readable.contains("helper_tunnel_result=connected"))
+            assertTrue(readable.contains("warmup_result=timed_out"))
+            assertTrue(readable.contains("migration_result=success"))
+            assertTrue(readable.contains("warp_exit_loc=JP"))
+            assertTrue(readable.contains("warp_exit_colo=NRT"))
+            assertTrue(readable.contains("warp_status=on"))
+            assertFalse(readable.contains("Bearer_private_token"))
+            assertFalse(readable.contains("private endpoint"))
+            assertFalse(readable.contains("Narita"))
+            assertTrue(readable.contains("handoff_phase=warp_exit_observed"))
             assertTrue(readable.contains("CONNECTION_FAILED"))
             assertTrue(readable.contains("error_code=ANDROID_RUNTIME_FAILED"))
             assertFalse(readable.contains("private-token"))

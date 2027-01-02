@@ -173,15 +173,15 @@ impl Setup {
             self.record_phase(crate::socket::RegionHandoffLogPhase::HelperH2Started);
             let tunnel =
                 match crate::h2::connect_h2_over_helper(peer, sni, identity, tcp, cancel).await {
-                Ok(tunnel) => {
-                    self.record_phase(crate::socket::RegionHandoffLogPhase::HelperH2Accepted);
-                    tunnel
-                }
-                Err(error) => {
-                    self.record_phase(crate::socket::RegionHandoffLogPhase::HelperH2Failed);
-                    return Err(error);
-                }
-            };
+                    Ok(tunnel) => {
+                        self.record_phase(crate::socket::RegionHandoffLogPhase::HelperH2Accepted);
+                        tunnel
+                    }
+                    Err(error) => {
+                        self.record_phase(crate::socket::RegionHandoffLogPhase::HelperH2Failed);
+                        return Err(error);
+                    }
+                };
             let local_ip = if peer.is_ipv4() {
                 IpAddr::V4(identity.assigned_ipv4)
             } else {

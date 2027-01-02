@@ -357,7 +357,10 @@ impl TcpDialer for Access {
         cancel: &CancellationToken,
         class: FlowClass,
     ) -> Result<TcpStream, DialError> {
-        if !matches!(class, FlowClass::TunnelCarrier | FlowClass::UdpControl | FlowClass::Business) {
+        if !matches!(
+            class,
+            FlowClass::TunnelCarrier | FlowClass::UdpControl | FlowClass::Business
+        ) {
             return Err(DialError::InvalidTarget);
         }
         let peer = target.socket_address().ok_or(DialError::InvalidTarget)?;

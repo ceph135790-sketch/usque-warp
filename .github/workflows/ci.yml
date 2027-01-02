@@ -581,7 +581,7 @@ jobs:
           python tool/release_contract.py verify-version \
             --root . \
             --tag v0.4.1 \
-            --android-version-code 34
+            --android-version-code 35
 
   windows-installer-authoring:
     name: MSI authoring (${{ matrix.arch }})

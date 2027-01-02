@@ -673,7 +673,7 @@ async fn run(
         let startup = Box::pin(DataPlaneRuntime::start_with_vpngate_and_telemetry(
             &profile,
             identity,
-            protector: Arc::clone(&protector),
+            Arc::clone(&protector),
             Some(pin_refresher),
             geo_policy,
             usque_transport::VpnGateStart {

@@ -512,14 +512,15 @@ fn helper_log_metadata(
         ChainProtocol::Socks5 => "socks5_tcp_connect",
         ChainProtocol::HttpConnect => "http_connect_tcp",
     };
-    let server_name = server
-        .map(|server| server.hostname.as_str())
+    let server_name = prepared
+        .summary
+        .as_deref()
+        .map(|summary| summary.endpoint.host.as_str())
         .filter(|name| !name.is_empty())
         .or_else(|| {
-            prepared
-                .summary
-                .as_deref()
-                .map(|summary| summary.endpoint.host.as_str())
+            server
+                .map(|server| server.hostname.as_str())
+                .filter(|name| !name.is_empty())
         });
     let helper_region = server
         .and_then(|server| match (server.country_name.as_deref(), server.country_code.as_deref()) {

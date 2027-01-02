@@ -165,14 +165,15 @@ impl Attempt<'_> {
         private.endpoint.preset_region = Some(region);
         private.endpoint.subscription_id = None;
         private.subscription_endpoint = None;
+        let host = region.hostname(self.identity.endpoint_preset_tier()?);
         let scope = Arc::new(Preset {
             inner: self.protector.clone(),
-            host: region.hostname(self.identity.endpoint_preset_tier()?),
+            host,
             port: private.endpoint.port,
             generation: self.generation.unwrap_or_default(),
             authorized: Mutex::default(),
         });
-        let dialed = Box::pin(self.dial_via_preset(&private, scope.clone())).await;
+        let dialed = Box::pin(self.dial_via_preset(&private, scope.clone(), region, host)).await;
         if let Err(error) = scope.clear().await {
             if let Ok(connection) = dialed {
                 connection.shutdown().await;
@@ -186,12 +187,42 @@ impl Attempt<'_> {
         &self,
         private: &Profile,
         scope: Arc<dyn SocketProtector>,
+        region: EndpointPresetRegion,
+        host: &'static str,
     ) -> DialResult {
+        let helper_started_at = Instant::now();
+        let metadata = Arc::new(std::sync::Mutex::new(
+            crate::socket::RegionHandoffLogMetadata {
+                helper_name: Some("Cloudflare preset underlay".to_owned()),
+                helper_protocol: Some("masque_h3_underlay".to_owned()),
+                helper_server_name: Some(host.to_owned()),
+                helper_endpoint: Some(format!("{host}:{}", private.endpoint.port)),
+                helper_region: Some(region.as_str().to_ascii_uppercase()),
+                helper_underlay_result: Some("pending".to_owned()),
+                helper_tunnel_result: Some("pending".to_owned()),
+                ..Default::default()
+            },
+        ));
+        let helper_timeout = self.deadline.saturating_duration_since(helper_started_at);
+        record_helper_phase(
+            self.protector.as_ref(),
+            helper_started_at,
+            helper_timeout,
+            &metadata,
+            crate::socket::RegionHandoffLogPhase::HelperSelected,
+        );
+        record_helper_phase(
+            self.protector.as_ref(),
+            helper_started_at,
+            helper_timeout,
+            &metadata,
+            crate::socket::RegionHandoffLogPhase::HelperUnderlayStarted,
+        );
         let mut telemetry = self.telemetry.for_region_underlay(self.cancel.clone());
         // This one session must resolve the helper's AAAA records. B keeps
         // the user's original endpoint set and physical socket.
         telemetry.region_endpoints = None;
-        let mut temporary = Box::pin(MasqueRuntime::start_with_geo_policy_and_telemetry(
+        let mut temporary = match Box::pin(MasqueRuntime::start_with_geo_policy_and_telemetry(
             private,
             self.identity.on_route(None),
             scope,
@@ -199,9 +230,32 @@ impl Attempt<'_> {
             Arc::new(GeoDirectPolicy::disabled()),
             telemetry,
         ))
-        .await?;
+        .await
+        {
+            Ok(temporary) => temporary,
+            Err(error) => {
+                update_helper_underlay_result(&metadata, "failed");
+                record_helper_phase(
+                    self.protector.as_ref(),
+                    helper_started_at,
+                    helper_timeout,
+                    &metadata,
+                    crate::socket::RegionHandoffLogPhase::HelperUnderlayFailed,
+                );
+                return Err(error);
+            }
+        };
+        update_helper_underlay_result(&metadata, "connected");
+        record_helper_phase(
+            self.protector.as_ref(),
+            helper_started_at,
+            helper_timeout,
+            &metadata,
+            crate::socket::RegionHandoffLogPhase::HelperUnderlayConnected,
+        );
         let helper = Helper::Tunnel(Box::new(temporary.internal_network()), None);
-        let result = Box::pin(self.dial_target(helper)).await;
+        let result =
+            Box::pin(self.dial_target(helper, Arc::clone(&metadata), helper_started_at)).await;
         temporary.shutdown().await;
         result
     }

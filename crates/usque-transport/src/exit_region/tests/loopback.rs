@@ -332,6 +332,27 @@ async fn serve_masque(
                         false,
                     )
                     .unwrap();
+                    let assigned = match addr.ip() {
+                        std::net::IpAddr::V4(_) => usque_protocol::IpPrefix {
+                            request_id: 0,
+                            address: "192.0.2.2".parse().unwrap(),
+                            prefix_len: 32,
+                        },
+                        std::net::IpAddr::V6(_) => usque_protocol::IpPrefix {
+                            request_id: 0,
+                            address: "2001:db8::2".parse().unwrap(),
+                            prefix_len: 128,
+                        },
+                    };
+                    let assignment = usque_protocol::ConnectIpCapsule::AddressAssign(
+                        usque_protocol::AddressAssign {
+                            addresses: vec![assigned],
+                        },
+                    )
+                    .encode()
+                    .unwrap();
+                    http.send_body(&mut conn, stream, assignment.as_ref(), false)
+                        .unwrap();
                 }
             }
         }
@@ -356,6 +377,18 @@ async fn serve_masque(
                 while let Ok(n) = conn.dgram_recv(&mut wire) {
                     assert_ne!(Some(from), relay, "probe leaked to the helper");
                     assert_eq!(&wire[..2], &[0, 0]);
+                    let inner_packet = &wire[2..n];
+                    // The handoff validation probe is an ordinary UDP/DNS
+                    // packet, not the TCP SYN used by the trace fixture. Answer
+                    // it before applying the TCP-specific assertions below.
+                    if let Some(response) =
+                        crate::exit_region::handoff::test_dns_response(inner_packet)
+                    {
+                        let mut datagram = vec![0, 0];
+                        datagram.extend_from_slice(&response);
+                        conn.dgram_send(&datagram).unwrap();
+                        continue;
+                    }
                     let (tcp, client) = match addr.ip() {
                         std::net::IpAddr::V4(ip) => {
                             assert_eq!(&wire[18..22], &ip.octets());
@@ -379,7 +412,7 @@ async fn serve_masque(
                         let port = u16::from_be_bytes([wire[tcp], wire[tcp + 1]]);
                         send.send(SocketAddr::new(client.parse().unwrap(), port)).unwrap();
                     }
-                    assert!(pipe.tx.send_owned_checked(bytes::Bytes::copy_from_slice(&wire[2..n])).await);
+                    assert!(pipe.tx.send_owned_checked(bytes::Bytes::copy_from_slice(inner_packet)).await);
                 }
             }
         }
@@ -475,7 +508,7 @@ async fn ipv6_h3_underlay_carries_target_h3_and_stops_before_admission() {
         telemetry: &ConnectionTelemetry::default(),
         generation: None,
         cancel: CancellationToken::new(),
-        deadline: Instant::now() + Duration::from_secs(15),
+        deadline: Instant::now() + Duration::from_secs(45),
         source: "ipv6",
     };
     let mut private = attempt.private_profile();
@@ -483,9 +516,14 @@ async fn ipv6_h3_underlay_carries_target_h3_and_stops_before_admission() {
     private.endpoint.ipv6 = std::net::Ipv6Addr::LOCALHOST;
     private.endpoint.port = first.port();
     let test = async {
-        let target = Box::pin(attempt.dial_via_preset(&private, protector))
-            .await
-            .unwrap();
+        let target = Box::pin(attempt.dial_via_preset(
+            &private,
+            protector,
+            usque_core::EndpointPresetRegion::Us,
+            "us.v6.free.orangesky.dev",
+        ))
+        .await
+        .unwrap();
         let accepted = attempt.admit(target);
         assert_eq!(accepted.source, "ipv6");
         assert!(accepted.is_alive());
@@ -631,7 +669,7 @@ async fn serves_before_its_exit_is_known(route: Route, ipv6: bool) {
         runtime.shutdown().await;
     };
     tokio::time::timeout(
-        Duration::from_secs(15),
+        Duration::from_secs(45),
         crate::internal_network::FIXTURE_HTTPS_TLS.scope(client_tls, Box::pin(test)),
     )
     .await

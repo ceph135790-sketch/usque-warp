@@ -2,6 +2,7 @@
 //! underlay for a helper. Only B is ever returned to the application's stack.
 pub(crate) mod check;
 pub(crate) mod direct;
+pub(crate) mod handoff;
 mod preset;
 mod probe;
 mod race;
@@ -43,6 +44,8 @@ pub enum RegionError {
     NoNodes,
     #[error("exit_region_helper_unavailable")]
     HelperUnavailable,
+    #[error("exit_region_helper_unavailable")]
+    HelperRejected,
     #[error("exit_region_wrong_country")]
     WrongCountry,
     #[error("exit_region_timeout")]
@@ -57,6 +60,7 @@ pub(crate) struct RegionSelection {
     settings: ExitRegionSettings,
     store: CatalogueStore,
     manual: Option<Box<PreparedProfile>>,
+    manual_summary: Option<ServerSummary>,
     #[cfg(feature = "wireguard")]
     accounts: Option<crate::proton_vpn::regions::Accounts>,
     check: check::ExitCheck,
@@ -83,16 +87,16 @@ impl MasqueTlsIdentity {
         settings
             .validate()
             .map_err(|_| RegionError::MissingHelper)?;
-        let manual = match (manual, &settings.node, &settings.custom) {
-            (None, None, None) => None,
+        let (manual, manual_summary) = match (manual, &settings.node, &settings.custom) {
+            (None, None, None) => (None, None),
             (Some((s, p)), Some(node), None)
                 if s.id == node.server_id
                     && s.config_sha256 == node.config_sha256
                     && p.custom.is_none() =>
             {
-                Some(Box::new(p))
+                (Some(Box::new(p)), Some(s))
             }
-            (Some((_, mut p)), None, Some(custom))
+            (Some((s, mut p)), None, Some(custom))
                 if p.summary.as_ref().is_some_and(|s| {
                     Some(s.id) == custom.profile_id
                         && Some(s.revision) == custom.revision
@@ -103,7 +107,7 @@ impl MasqueTlsIdentity {
                 // Keep retries pinned within this regional session, independently
                 // of a previous or future long-lived Proton chain.
                 p.proton_selection = Default::default();
-                Some(Box::new(p))
+                (Some(Box::new(p)), Some(s))
             }
             _ => return Err(RegionError::MissingHelper),
         };
@@ -132,6 +136,7 @@ impl MasqueTlsIdentity {
                 settings: settings.clone(),
                 store: CatalogueStore::new(cache_dir),
                 manual,
+                manual_summary,
                 #[cfg(feature = "wireguard")]
                 accounts: None,
                 check: Default::default(),
@@ -177,6 +182,8 @@ struct Selection<'a> {
     settings: &'a ExitRegionSettings,
     store: &'a CatalogueStore,
     manual: Option<&'a PreparedProfile>,
+    manual_summary: Option<&'a ServerSummary>,
+    selected_server: Option<ServerSummary>,
     candidates: Option<std::vec::IntoIter<ServerSummary>>,
     /// Nodes that led to another country.
     wrong: std::collections::HashSet<String>,
@@ -189,6 +196,7 @@ impl Selection<'_> {
         cancel: &CancellationToken,
     ) -> Result<PreparedProfile, RegionError> {
         if let Some(profile) = self.manual {
+            self.selected_server = self.manual_summary.cloned();
             return Ok(profile.clone());
         }
         let downloader = DirectoryDownloader::new(self.store.clone());
@@ -218,11 +226,14 @@ impl Selection<'_> {
             .candidates
             .as_ref()
             .and_then(|nodes| nodes.as_slice().first())
+            .cloned()
             .ok_or(RegionError::NoNodes)?;
-        downloader
-            .prepare_region_node(node, &self.settings.country, primary, &mirror, cancel)
+        let prepared = downloader
+            .prepare_region_node(&node, &self.settings.country, primary, &mirror, cancel)
             .await
-            .map_err(|_| RegionError::HelperUnavailable)
+            .map_err(|_| RegionError::HelperUnavailable)?;
+        self.selected_server = Some(node);
+        Ok(prepared)
     }
 }
 
@@ -244,7 +255,11 @@ impl Round {
             } else {
                 2
             },
-            slice: Duration::from_secs(if automatic { 40 } else { 60 }),
+            // H3 startup allows 8 seconds for connection establishment,
+            // 30 seconds for Direct-path validation, and 3 seconds of margin.
+            // Keep the existing 75/85-second attempt slices so VPN Gate,
+            // Proton/WireGuard and Helper setup retain time before H3 starts.
+            slice: Duration::from_secs(if automatic { 75 } else { 85 }),
         }
     }
 
@@ -304,6 +319,7 @@ fn manual_source(settings: &ExitRegionSettings) -> &'static str {
         Some(ChainSource::ProtonVpn) => "proton",
         Some(ChainSource::OpenvpnCustom) => "openvpn",
         Some(ChainSource::WireguardCustom) => "wireguard",
+        Some(ChainSource::HttpProxy) => "http",
         Some(ChainSource::Socks5Proxy) => "socks5",
         Some(_) => "",
     }
@@ -350,6 +366,7 @@ async fn connect_round(
             settings,
             store,
             manual,
+            manual_summary,
             ..
         } = intent.as_ref();
         if profile.active_region() != Some(settings)
@@ -370,6 +387,8 @@ async fn connect_round(
             settings,
             store,
             manual: manual.as_deref(),
+            manual_summary: manual_summary.as_ref(),
+            selected_server: None,
             candidates: None,
             wrong: Default::default(),
         };
@@ -461,6 +480,107 @@ async fn connect_round(
     }
 }
 
+fn helper_log_metadata(
+    prepared: &PreparedProfile,
+    server: Option<&ServerSummary>,
+) -> crate::socket::RegionHandoffLogMetadata {
+    use usque_core::chain_exit::{ChainProtocol, ChainSource};
+
+    let source = prepared
+        .summary
+        .as_deref()
+        .map(|summary| summary.source)
+        .unwrap_or_else(|| prepared.protocol.source());
+    let helper_name = match prepared.protocol {
+        ChainProtocol::Socks5 => "SOCKS5 proxy",
+        ChainProtocol::HttpConnect => "HTTP CONNECT proxy",
+        _ => match source {
+            ChainSource::ProtonVpn => "Proton VPN",
+            ChainSource::VpnGate => "VPN Gate OpenVPN",
+            ChainSource::WarpWireguard => "WG Relay WARP",
+            ChainSource::WireguardCustom => "WireGuard",
+            ChainSource::OpenvpnCustom => "OpenVPN",
+            ChainSource::HttpProxy => "HTTP CONNECT proxy",
+            ChainSource::Socks5Proxy => "SOCKS5 proxy",
+        },
+    };
+    let helper_protocol = match prepared.protocol {
+        ChainProtocol::OpenvpnTcp => "openvpn_tcp",
+        ChainProtocol::OpenvpnUdp => "openvpn_udp",
+        ChainProtocol::Wireguard => "wireguard",
+        ChainProtocol::Socks5 => "socks5_tcp_connect",
+        ChainProtocol::HttpConnect => "http_connect_tcp",
+    };
+    let server_name = prepared
+        .summary
+        .as_deref()
+        .map(|summary| summary.endpoint.host.as_str())
+        .filter(|name| !name.is_empty())
+        .or_else(|| {
+            server
+                .map(|server| server.hostname.as_str())
+                .filter(|name| !name.is_empty())
+        });
+    let helper_region = server.and_then(|server| {
+        match (
+            server.country_name.as_deref(),
+            server.country_code.as_deref(),
+        ) {
+            (Some(name), Some(code)) => Some(format!("{name} ({code})")),
+            (Some(name), None) => Some(name.to_owned()),
+            (None, Some(code)) => Some(code.to_owned()),
+            (None, None) => None,
+        }
+    });
+    crate::socket::RegionHandoffLogMetadata {
+        helper_name: Some(helper_name.to_owned()),
+        helper_protocol: Some(helper_protocol.to_owned()),
+        helper_server_name: server_name.map(str::to_owned),
+        helper_endpoint: Some(prepared.remote.to_string()),
+        helper_region,
+        helper_underlay_result: Some("pending".to_owned()),
+        helper_tunnel_result: Some("pending".to_owned()),
+        ..Default::default()
+    }
+}
+
+fn update_helper_underlay_result(
+    metadata: &crate::socket::SharedRegionHandoffLogMetadata,
+    result: &'static str,
+) {
+    if let Ok(mut current) = metadata.lock() {
+        current.helper_underlay_result = Some(result.to_owned());
+    }
+}
+
+fn record_helper_phase(
+    protector: &dyn SocketProtector,
+    started_at: Instant,
+    timeout: Duration,
+    metadata: &crate::socket::SharedRegionHandoffLogMetadata,
+    phase: crate::socket::RegionHandoffLogPhase,
+) {
+    let metadata = metadata
+        .lock()
+        .map(|metadata| metadata.clone())
+        .unwrap_or_default();
+    protector.record_region_handoff(crate::socket::RegionHandoffLogRecord {
+        phase,
+        elapsed_ms: started_at.elapsed().as_millis().min(u64::MAX as u128) as u64,
+        timeout_ms: timeout.as_millis().min(u64::MAX as u128) as u64,
+        direct_udp_datagrams: 0,
+        direct_quic_packets: 0,
+        direct_quic_rejected: 0,
+        helper_quic_packets: 0,
+        probe_packets_queued: 0,
+        direct_ack_bytes: 0,
+        direct_ack_updates: 0,
+        direct_pto_count: 0,
+        direct_probe_responses: 0,
+        metadata,
+    });
+}
+
 impl Attempt<'_> {
     fn private_profile(&self) -> Profile {
         let mut private = crate::DataPlaneRuntime::headless_profile(self.profile);
@@ -532,9 +652,29 @@ impl Attempt<'_> {
         if self.cancel.is_cancelled() {
             return Err(TransportError::TunnelClosed);
         }
+        let helper_started_at = Instant::now();
+        let helper_timeout = self.deadline.saturating_duration_since(helper_started_at);
+        let metadata = Arc::new(std::sync::Mutex::new(helper_log_metadata(
+            &prepared,
+            selection.selected_server.as_ref(),
+        )));
+        record_helper_phase(
+            self.protector.as_ref(),
+            helper_started_at,
+            helper_timeout,
+            &metadata,
+            crate::socket::RegionHandoffLogPhase::HelperSelected,
+        );
+        record_helper_phase(
+            self.protector.as_ref(),
+            helper_started_at,
+            helper_timeout,
+            &metadata,
+            crate::socket::RegionHandoffLogPhase::HelperUnderlayStarted,
+        );
         if let Some(usque_core::chain_exit::ValidatedProfile::Proxy(_)) = prepared.custom.as_deref()
         {
-            let proxy = crate::proxy_exit::ProxyDialer::prepare(
+            let proxy = match crate::proxy_exit::ProxyDialer::prepare(
                 &prepared,
                 network,
                 None,
@@ -545,11 +685,48 @@ impl Attempt<'_> {
                     Arc::default(),
                 )),
                 Arc::default(),
-            )
-            .map_err(|_| RegionError::HelperUnavailable)?;
-            return self.dial_target(Helper::Socks(proxy)).await;
+            ) {
+                Ok(proxy) => proxy,
+                Err(_) => {
+                    update_helper_underlay_result(&metadata, "failed");
+                    record_helper_phase(
+                        self.protector.as_ref(),
+                        helper_started_at,
+                        helper_timeout,
+                        &metadata,
+                        crate::socket::RegionHandoffLogPhase::HelperUnderlayFailed,
+                    );
+                    return Err(RegionError::HelperUnavailable.into());
+                }
+            };
+            if let Err(error) = proxy.verify(self.deadline).await {
+                update_helper_underlay_result(&metadata, "failed");
+                record_helper_phase(
+                    self.protector.as_ref(),
+                    helper_started_at,
+                    helper_timeout,
+                    &metadata,
+                    crate::socket::RegionHandoffLogPhase::HelperUnderlayFailed,
+                );
+                return Err(match error {
+                    crate::tcp::DialError::Rejected(407) => RegionError::HelperRejected,
+                    _ => RegionError::HelperUnavailable,
+                }
+                .into());
+            }
+            update_helper_underlay_result(&metadata, "connected");
+            record_helper_phase(
+                self.protector.as_ref(),
+                helper_started_at,
+                helper_timeout,
+                &metadata,
+                crate::socket::RegionHandoffLogPhase::HelperUnderlayConnected,
+            );
+            return self
+                .dial_target(Helper::Proxy(proxy), metadata, helper_started_at)
+                .await;
         }
-        let (mut driver, tunnel, params) = Box::pin(crate::vpngate::GateDriver::start(
+        let gate_start = Box::pin(crate::vpngate::GateDriver::start(
             &mut prepared,
             network,
             crate::NetworkQualityTelemetry::default(),
@@ -557,7 +734,21 @@ impl Attempt<'_> {
             &self.cancel,
             self.deadline,
         ))
-        .await?;
+        .await;
+        let (mut driver, tunnel, params) = match gate_start {
+            Ok(started) => started,
+            Err(error) => {
+                update_helper_underlay_result(&metadata, "failed");
+                record_helper_phase(
+                    self.protector.as_ref(),
+                    helper_started_at,
+                    helper_timeout,
+                    &metadata,
+                    crate::socket::RegionHandoffLogPhase::HelperUnderlayFailed,
+                );
+                return Err(error);
+            }
+        };
         let mut profile = crate::data_plane::final_profile(private, &params);
         profile.mtu = params.mtu.clamp(1280, 1500);
         let runtime = Box::pin(MasqueRuntime::start_over_bound_tunnel(
@@ -587,15 +778,47 @@ impl Attempt<'_> {
                 };
                 let result = match ready {
                     Ok(()) => {
-                        self.dial_target(Helper::tunnel(helper_network, &prepared))
-                            .await
+                        update_helper_underlay_result(&metadata, "connected");
+                        record_helper_phase(
+                            self.protector.as_ref(),
+                            helper_started_at,
+                            helper_timeout,
+                            &metadata,
+                            crate::socket::RegionHandoffLogPhase::HelperUnderlayConnected,
+                        );
+                        self.dial_target(
+                            Helper::tunnel(helper_network, &prepared),
+                            Arc::clone(&metadata),
+                            helper_started_at,
+                        )
+                        .await
                     }
-                    Err(error) => Err(error),
+                    Err(error) => {
+                        update_helper_underlay_result(&metadata, "failed");
+                        record_helper_phase(
+                            self.protector.as_ref(),
+                            helper_started_at,
+                            helper_timeout,
+                            &metadata,
+                            crate::socket::RegionHandoffLogPhase::HelperUnderlayFailed,
+                        );
+                        Err(error)
+                    }
                 };
                 runtime.shutdown().await;
                 result
             }
-            Err(error) => Err(error),
+            Err(error) => {
+                update_helper_underlay_result(&metadata, "failed");
+                record_helper_phase(
+                    self.protector.as_ref(),
+                    helper_started_at,
+                    helper_timeout,
+                    &metadata,
+                    crate::socket::RegionHandoffLogPhase::HelperUnderlayFailed,
+                );
+                Err(error)
+            }
         };
         if !driver.shutdown().await {
             if let Ok((tunnel, _)) = result {
@@ -606,12 +829,23 @@ impl Attempt<'_> {
         result
     }
 
-    async fn dial_target(&self, helper: Helper) -> DialResult {
+    async fn dial_target(
+        &self,
+        helper: Helper,
+        metadata: crate::socket::SharedRegionHandoffLogMetadata,
+        helper_started_at: Instant,
+    ) -> DialResult {
         let manual = self
             .profile
             .active_region()
             .is_some_and(|region| !region.automatic());
-        let setup = Arc::new(relay::Setup::new(helper, manual));
+        let setup = Arc::new(relay::Setup::new_with_metadata(
+            helper,
+            manual,
+            self.protector.clone(),
+            helper_started_at,
+            metadata,
+        ));
         let identity = self
             .identity
             .on_route(Some(RegionRoute::Relay(setup.clone())));
@@ -642,5 +876,19 @@ impl Attempt<'_> {
         }
         tunnel.shutdown().await;
         Err(RegionError::MissingHelper.into())
+    }
+}
+#[cfg(test)]
+mod round_tests {
+    use super::*;
+
+    #[test]
+    fn exit_region_attempt_budget_covers_h3_direct_stability_validation() {
+        let automatic = Round::new(true, 0);
+        let manual = Round::new(false, 0);
+        assert_eq!(automatic.slice, Duration::from_secs(75));
+        assert_eq!(manual.slice, Duration::from_secs(85));
+        assert!(automatic.slice > Duration::from_secs(41));
+        assert!(manual.slice > Duration::from_secs(41));
     }
 }

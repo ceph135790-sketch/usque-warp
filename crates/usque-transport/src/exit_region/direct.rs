@@ -128,7 +128,12 @@ pub(super) fn helper_endpoints(prepared: &PreparedProfile) -> Result<Vec<Endpoin
             p.candidates.iter().map(|c| c.endpoint.clone()).collect()
         }
         Some(ValidatedProfile::WireGuard(p)) => vec![p.endpoint.clone()],
-        Some(ValidatedProfile::Proxy(p)) if p.protocol == ChainProtocol::Socks5 => {
+        Some(ValidatedProfile::Proxy(p))
+            if matches!(
+                p.protocol,
+                ChainProtocol::Socks5 | ChainProtocol::HttpConnect
+            ) =>
+        {
             vec![p.endpoint.clone()]
         }
         _ => return Err(RegionError::MissingHelper),
@@ -359,7 +364,10 @@ impl TcpDialer for Access {
         cancel: &CancellationToken,
         class: FlowClass,
     ) -> Result<TcpStream, DialError> {
-        if !matches!(class, FlowClass::TunnelCarrier | FlowClass::UdpControl) {
+        if !matches!(
+            class,
+            FlowClass::TunnelCarrier | FlowClass::UdpControl | FlowClass::Business
+        ) {
             return Err(DialError::InvalidTarget);
         }
         let peer = target.socket_address().ok_or(DialError::InvalidTarget)?;
@@ -438,80 +446,5 @@ fn lan(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => ip.is_private(),
         IpAddr::V6(ip) => ip.is_unique_local(),
-    }
-}
-
-pub(super) async fn relay_address(
-    network: &InternalNetwork,
-    server: SocketAddr,
-    host: &str,
-    port: u16,
-    cancel: &CancellationToken,
-) -> Result<SocketAddr, DialError> {
-    if port == 0 {
-        return Err(DialError::InvalidTarget);
-    }
-    let resolved = if let Ok(ip) = host.parse::<IpAddr>() {
-        SocketAddr::new(if ip.is_unspecified() { server.ip() } else { ip }, port)
-    } else if let Some(access) = &network.direct_helper {
-        let endpoint =
-            Endpoint::parse(host, &port.to_string(), 0).map_err(|_| DialError::InvalidTarget)?;
-        if !access.current()
-            || !public_ip(server.ip().to_canonical())
-            || canonical_public_domain(&endpoint.host).is_none()
-            || access.private.resolver(&endpoint.host).is_some()
-        {
-            return Err(DialError::InvalidTarget);
-        }
-        let addresses = tokio::select! {
-            biased;
-            _ = access.cancel.cancelled() => return Err(DialError::Cancelled),
-            _ = cancel.cancelled() => return Err(DialError::Cancelled),
-            result = access.dns.resolve_direct(&endpoint.host, port) =>
-                result.map_err(|_| DialError::Closed)?,
-        };
-        addresses
-            .into_iter()
-            .find(|a| a.port() == port && public_ip(a.ip().to_canonical()))
-            .ok_or(DialError::InvalidTarget)?
-    } else {
-        let endpoint =
-            Endpoint::parse(host, &port.to_string(), 0).map_err(|_| DialError::InvalidTarget)?;
-        network.resolve_endpoint(&endpoint, None, cancel).await?
-    };
-    if !relay_allowed(server, resolved) {
-        return Err(DialError::InvalidTarget);
-    }
-    if let Some(access) = &network.direct_helper {
-        access.register(resolved)?;
-    }
-    Ok(resolved)
-}
-
-fn relay_allowed(server: SocketAddr, udp: SocketAddr) -> bool {
-    let server = server.ip().to_canonical();
-    let udp = udp.ip().to_canonical();
-    if public_ip(server) {
-        public_ip(udp)
-    } else {
-        udp == server
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn socks_udp_never_widens_access_to_other_private_hosts() {
-        let socket = |s: &str| s.parse().unwrap();
-        let public = socket("1.1.1.1:1080");
-        let local = socket("127.0.0.1:8888");
-        assert!(!relay_allowed(public, local));
-        assert!(!relay_allowed(public, socket("[::ffff:127.0.0.1]:1234")));
-        assert!(!relay_allowed(public, socket("10.0.0.1:1234")));
-        assert!(!relay_allowed(local, public));
-        assert!(relay_allowed(local, socket("127.0.0.1:4321")));
-        assert!(relay_allowed(public, socket("8.8.8.8:4321")));
     }
 }

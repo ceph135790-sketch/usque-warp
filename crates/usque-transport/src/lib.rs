@@ -154,6 +154,7 @@ pub use socket::{
     DirectEgressLease, DirectProtocol, ENDPOINT_UNREACHABLE_REASON, EndpointProbeLeaseHandle,
     NoopSocketProtector, PhysicalNetworkAvailability, PhysicalNetworkSnapshot,
     PhysicalSocketPurpose, PreparedTcpSocket, ProbeLeaseTarget, ProbeTransportProtocol,
+    RegionHandoffLogMetadata, RegionHandoffLogPhase, RegionHandoffLogRecord,
     STALE_GENERATION_REASON, SocketHandle, SocketProtector,
 };
 pub use socks5::Socks5Runtime;

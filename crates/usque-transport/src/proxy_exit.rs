@@ -226,7 +226,9 @@ impl TcpDialer for ProxyDialer {
         cancel: &CancellationToken,
         class: FlowClass,
     ) -> Result<TcpStream, DialError> {
-        if !self.admitted.load(Ordering::Acquire) {
+        if !self.admitted.load(Ordering::Acquire)
+            && !(class == FlowClass::TunnelCarrier && self.verified.load(Ordering::Acquire))
+        {
             return Err(DialError::Closed);
         }
         let (pending, active) = match class {

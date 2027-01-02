@@ -28,6 +28,7 @@ internal class AndroidLogStore internal constructor(
         File,
         ByteArray,
     ) -> Unit = { file, bytes -> FileOutputStream(file, true).use { it.write(bytes) } },
+    private val textDirectory: File? = null,
 ) {
     enum class Event {
         SERVICE_CREATED,
@@ -41,6 +42,8 @@ internal class AndroidLogStore internal constructor(
         NATIVE_STOP_REQUESTED,
         NATIVE_STOP_COMPLETED,
         NATIVE_STOP_UNCONFIRMED,
+        REGION_HANDOFF_PHASE,
+        REGION_HANDOFF_FAILED,
     }
 
     data class Snapshot(
@@ -75,6 +78,7 @@ internal class AndroidLogStore internal constructor(
     private var written = 0L
     private var dropped = 0L
     private var writeFailures = 0L
+    private var textWriteFailures = 0L
     private var clearFailures = 0L
     private var rotationSequence = 0L
 
@@ -89,6 +93,30 @@ internal class AndroidLogStore internal constructor(
         connectionGeneration: Long? = null,
         networkGeneration: Long? = null,
         stopTicket: Long? = null,
+        handoffPhase: String? = null,
+        handoffElapsedMs: Long? = null,
+        handoffTimeoutMs: Long? = null,
+        directUdpDatagrams: Long? = null,
+        directQuicPackets: Long? = null,
+        directQuicRejected: Long? = null,
+        helperQuicPackets: Long? = null,
+        probePacketsQueued: Long? = null,
+        directAckBytes: Long? = null,
+        directAckUpdates: Long? = null,
+        directPtoCount: Long? = null,
+        directProbeResponses: Long? = null,
+        helperName: String? = null,
+        helperProtocol: String? = null,
+        helperServerName: String? = null,
+        helperEndpoint: String? = null,
+        helperRegion: String? = null,
+        helperUnderlayResult: String? = null,
+        helperTunnelResult: String? = null,
+        warmupResult: String? = null,
+        migrationResult: String? = null,
+        warpExitLoc: String? = null,
+        warpExitColo: String? = null,
+        warpStatus: String? = null,
     ) {
         val entry =
             JSONObject()
@@ -103,6 +131,30 @@ internal class AndroidLogStore internal constructor(
         connectionGeneration?.takeIf { it >= 0 }?.let { entry.put("connection_generation", it) }
         networkGeneration?.takeIf { it >= 0 }?.let { entry.put("network_generation", it) }
         stopTicket?.takeIf { it >= 0 }?.let { entry.put("stop_ticket", it) }
+        handoffPhase?.takeIf(ALLOWED_HANDOFF_PHASES::contains)?.let { entry.put("handoff_phase", it) }
+        handoffElapsedMs?.takeIf { it >= 0 }?.let { entry.put("handoff_elapsed_ms", it) }
+        handoffTimeoutMs?.takeIf { it >= 0 }?.let { entry.put("handoff_timeout_ms", it) }
+        directUdpDatagrams?.takeIf { it >= 0 }?.let { entry.put("direct_udp_datagrams", it) }
+        directQuicPackets?.takeIf { it >= 0 }?.let { entry.put("direct_quic_packets", it) }
+        directQuicRejected?.takeIf { it >= 0 }?.let { entry.put("direct_quic_rejected", it) }
+        helperQuicPackets?.takeIf { it >= 0 }?.let { entry.put("helper_quic_packets", it) }
+        probePacketsQueued?.takeIf { it >= 0 }?.let { entry.put("probe_packets_queued", it) }
+        directAckBytes?.takeIf { it >= 0 }?.let { entry.put("direct_ack_bytes", it) }
+        directAckUpdates?.takeIf { it >= 0 }?.let { entry.put("direct_ack_updates", it) }
+        directPtoCount?.takeIf { it >= 0 }?.let { entry.put("direct_pto_count", it) }
+        directProbeResponses?.takeIf { it >= 0 }?.let { entry.put("direct_probe_responses", it) }
+        helperName?.takeIf(HELPER_NAMES::contains)?.let { entry.put("helper_name", it) }
+        helperProtocol?.takeIf(HELPER_PROTOCOLS::contains)?.let { entry.put("helper_protocol", it) }
+        helperServerName?.takeIf { HELPER_SERVER_NAME.matches(it) }?.let { entry.put("helper_server_name", it) }
+        helperEndpoint?.takeIf { HELPER_ENDPOINT.matches(it) }?.let { entry.put("helper_endpoint", it) }
+        helperRegion?.takeIf { HELPER_REGION.matches(it) }?.let { entry.put("helper_region", it) }
+        helperUnderlayResult?.takeIf(HELPER_UNDERLAY_RESULTS::contains)?.let { entry.put("helper_underlay_result", it) }
+        helperTunnelResult?.takeIf(HELPER_TUNNEL_RESULTS::contains)?.let { entry.put("helper_tunnel_result", it) }
+        warmupResult?.takeIf(WARMUP_RESULTS::contains)?.let { entry.put("warmup_result", it) }
+        migrationResult?.takeIf(MIGRATION_RESULTS::contains)?.let { entry.put("migration_result", it) }
+        warpExitLoc?.takeIf { WARP_LOC.matches(it) }?.let { entry.put("warp_exit_loc", it) }
+        warpExitColo?.takeIf { WARP_COLO.matches(it) }?.let { entry.put("warp_exit_colo", it) }
+        warpStatus?.takeIf(WARP_STATUSES::contains)?.let { entry.put("warp_status", it) }
         val line = (entry.toString() + "\n").toByteArray(Charsets.UTF_8)
         if (line.size > MAX_EVENT_BYTES) {
             synchronized(lock) { dropped++ }
@@ -237,6 +289,13 @@ internal class AndroidLogStore internal constructor(
                             }
                             enforceTotalSize(directory)
                         }
+                        if (textDirectory != null) {
+                            try {
+                                appendTextRecord(command.line)
+                            } catch (_: Exception) {
+                                synchronized(lock) { textWriteFailures++ }
+                            }
+                        }
                         synchronized(lock) { written++ }
                     } catch (_: Exception) {
                         synchronized(lock) { writeFailures++ }
@@ -253,6 +312,7 @@ internal class AndroidLogStore internal constructor(
                                 "written_count" to written,
                                 "dropped_event_count" to dropped,
                                 "write_failure_count" to writeFailures,
+                                "text_write_failure_count" to textWriteFailures,
                                 "clear_failure_count" to clearFailures,
                                 "queued_event_count" to queuedEvents,
                                 "barrier_completed" to true,
@@ -265,9 +325,18 @@ internal class AndroidLogStore internal constructor(
                 is Command.Clear -> {
                     val cleared =
                         runCatching {
-                            withDirectoryLock(directory) {
-                                logFiles(directory).all { !it.exists() || it.delete() }
-                            }
+                            val jsonCleared =
+                                withDirectoryLock(directory) {
+                                    logFiles(directory).all { !it.exists() || it.delete() }
+                                }
+                            val textCleared =
+                                textDirectory?.let { target ->
+                                    withDirectoryLock(target) {
+                                        val active = textLogFile(target)
+                                        !active.exists() || active.delete()
+                                    }
+                                } ?: true
+                            jsonCleared && textCleared
                         }.getOrDefault(false)
                     synchronized(lock) {
                         if (cleared) {
@@ -275,6 +344,7 @@ internal class AndroidLogStore internal constructor(
                             written = 0
                             dropped = 0
                             writeFailures = 0
+                            textWriteFailures = 0
                             clearFailures = 0
                         } else {
                             clearFailures++
@@ -284,6 +354,61 @@ internal class AndroidLogStore internal constructor(
                 }
             }
         }
+    }
+
+    /**
+     * Append a readable, redacted projection of the JSONL event. This runs on
+     * the single writer thread, never on VPN or native callback threads.
+     */
+    private fun appendTextRecord(line: ByteArray) {
+        val target = textDirectory ?: return
+        val source = JSONObject(line.toString(Charsets.UTF_8))
+        val timestamp = source.getString("timestamp")
+        val level = source.getString("level")
+        val event = source.getString("event")
+        val details =
+            source
+                .keys()
+                .asSequence()
+                .filter { it !in setOf("timestamp", "level", "event") }
+                .sorted()
+                .map { key -> "$key=${source.get(key)}" }
+                .toList()
+        val record =
+            buildString {
+                append(timestamp)
+                append(" [")
+                append(level)
+                append("] ")
+                append(event)
+                for (detail in details) {
+                    append(" | ")
+                    append(detail)
+                }
+                append('\n')
+            }.toByteArray(Charsets.UTF_8)
+
+        withDirectoryLock(target) {
+            val active = textLogFile(target)
+            if (active.isFile && active.length() >= MAX_TEXT_LOG_BYTES) {
+                val keep = minOf(active.length(), KEEP_TEXT_LOG_BYTES).toInt()
+                val tail = ByteArray(keep)
+                RandomAccessFile(active, "r").use { input ->
+                    input.seek(active.length() - keep)
+                    input.readFully(tail)
+                }
+                val firstRecordEnd = tail.indexOf('\n'.code.toByte())
+                val firstRecordStart = if (firstRecordEnd >= 0) firstRecordEnd + 1 else tail.size
+                FileOutputStream(active, false).use { output ->
+                    if (firstRecordStart < tail.size) {
+                        output.write(tail, firstRecordStart, tail.size - firstRecordStart)
+                    }
+                }
+                tail.fill(0)
+            }
+            FileOutputStream(active, true).use { it.write(record) }
+        }
+        record.fill(0)
     }
 
     private fun rotateIfNeeded() {
@@ -306,6 +431,8 @@ internal class AndroidLogStore internal constructor(
         private const val MAX_DIAGNOSTIC_BYTES = 2 * 1024 * 1024
         private const val ROTATE_BYTES = 4L * 1024L * 1024L
         private const val MAX_TOTAL_BYTES = 20L * 1024L * 1024L
+        private const val MAX_TEXT_LOG_BYTES = 8L * 1024L * 1024L
+        private const val KEEP_TEXT_LOG_BYTES = 4L * 1024L * 1024L
         private const val RETENTION_MILLIS = 7L * 24L * 60L * 60L * 1_000L
         private const val MAX_CONTROL_COMMANDS = 8
         private const val CONTROL_TIMEOUT_SECONDS = 5L
@@ -325,7 +452,72 @@ internal class AndroidLogStore internal constructor(
             )
         private val ALLOWED_MODES = setOf("vpn", "socks5", "httpProxy")
         private val ALLOWED_TRANSPORTS = setOf("h3", "h2", "HTTP/3", "HTTP/2")
-        private val WARNING_EVENTS = setOf(Event.CONNECTION_FAILED, Event.NATIVE_STOP_UNCONFIRMED)
+        private val HELPER_NAMES =
+            setOf(
+                "Proton VPN",
+                "VPN Gate OpenVPN",
+                "WG Relay WARP",
+                "WireGuard",
+                "OpenVPN",
+                "SOCKS5 proxy",
+                "HTTP CONNECT proxy",
+                "Cloudflare preset underlay",
+            )
+        private val HELPER_PROTOCOLS =
+            setOf(
+                "wireguard",
+                "openvpn_tcp",
+                "openvpn_udp",
+                "socks5_tcp_connect",
+                "http_connect_tcp",
+                "masque_h3_underlay",
+            )
+        private val HELPER_SERVER_NAME = Regex("^[A-Za-z0-9._-]{1,253}$")
+        private val HELPER_ENDPOINT =
+            Regex("^(?:[A-Za-z0-9.-]{1,253}|\\[[A-Fa-f0-9:.]+\\]|[A-Fa-f0-9:.]+):[0-9]{1,5}$")
+        private val HELPER_REGION = Regex("^[A-Za-z0-9 .()_-]{1,80}$")
+        private val HELPER_UNDERLAY_RESULTS = setOf("pending", "connected", "failed")
+        private val HELPER_TUNNEL_RESULTS =
+            setOf("pending", "connecting", "tcp_connected", "h2_connecting", "connected", "failed")
+        private val WARMUP_RESULTS = setOf("started", "completed", "timed_out", "failed", "unavailable")
+        private val MIGRATION_RESULTS = setOf("pending", "validating_direct", "success", "failed")
+        private val WARP_LOC = Regex("^[A-Z]{2}$")
+        private val WARP_COLO = Regex("^[A-Z0-9]{3,4}$")
+        private val WARP_STATUSES = setOf("on", "off")
+        private val ALLOWED_HANDOFF_PHASES =
+            setOf(
+                "helper_selected",
+                "helper_underlay_started",
+                "helper_underlay_connected",
+                "helper_underlay_failed",
+                "warp_exit_observed",
+                "helper_connect_started",
+                "helper_tcp_connected",
+                "helper_connect_failed",
+                "helper_h2_started",
+                "helper_h2_accepted",
+                "helper_h2_failed",
+                "helper_geo_probe_started",
+                "helper_geo_probe_completed",
+                "helper_geo_probe_failed",
+                "connect_ip_accepted",
+                "warmup_started",
+                "warmup_completed",
+                "warmup_timed_out",
+                "warmup_failed",
+                "direct_started",
+                "probe_created",
+                "probe_queued",
+                "probe_sent",
+                "direct_quic_accepted",
+                "direct_data_plane_confirmed",
+                "direct_progress",
+                "direct_stable",
+                "helper_closed",
+                "failed",
+            )
+        private val WARNING_EVENTS =
+            setOf(Event.CONNECTION_FAILED, Event.NATIVE_STOP_UNCONFIRMED, Event.REGION_HANDOFF_FAILED)
         private val EVENT_NAMES = Event.entries.map(Event::name).toSet()
         private val INSTANCE_ID = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
         private val OPTIONAL_KEYS =
@@ -339,13 +531,52 @@ internal class AndroidLogStore internal constructor(
                 "connection_generation",
                 "network_generation",
                 "stop_ticket",
+                "handoff_phase",
+                "handoff_elapsed_ms",
+                "handoff_timeout_ms",
+                "direct_udp_datagrams",
+                "direct_quic_packets",
+                "direct_quic_rejected",
+                "helper_quic_packets",
+                "probe_packets_queued",
+                "probe_packets_sent",
+                "direct_ack_bytes",
+                "direct_ack_updates",
+                "direct_pto_count",
+                "direct_probe_responses",
+                "helper_name",
+                "helper_protocol",
+                "helper_server_name",
+                "helper_endpoint",
+                "helper_region",
+                "helper_underlay_result",
+                "helper_tunnel_result",
+                "warmup_result",
+                "migration_result",
+                "warp_exit_loc",
+                "warp_exit_colo",
+                "warp_status",
             )
 
         private fun directory(context: Context): File = File(context.applicationContext.noBackupFilesDir, "logs")
 
+        // App-specific external storage is writable without broad storage permissions.
+        private fun textDirectory(context: Context): File =
+            File(
+                context.applicationContext.getExternalFilesDir(null) ?: context.applicationContext.filesDir,
+                "UsqueClone",
+            )
+
+        private fun textLogFile(directory: File): File = File(directory, "connection-detail.txt")
+
         fun forContext(context: Context): AndroidLogStore {
             val directory = directory(context)
-            return synchronized(owners) { owners.getOrPut(directory.absolutePath) { AndroidLogStore(directory) } }
+            val textDirectory = textDirectory(context)
+            return synchronized(owners) {
+                owners.getOrPut(directory.absolutePath) {
+                    AndroidLogStore(directory, textDirectory = textDirectory)
+                }
+            }
         }
 
         fun readPersisted(context: Context): Snapshot =
@@ -359,11 +590,16 @@ internal class AndroidLogStore internal constructor(
             )
 
         fun clearPersisted(context: Context) {
-            check(
-                withDirectoryLock(
-                    directory(context),
-                ) { logFiles(directory(context)).all { !it.exists() || it.delete() } },
-            ) {
+            val logsCleared =
+                withDirectoryLock(directory(context)) {
+                    logFiles(directory(context)).all { !it.exists() || it.delete() }
+                }
+            val textCleared =
+                withDirectoryLock(textDirectory(context)) {
+                    val active = textLogFile(textDirectory(context))
+                    !active.exists() || active.delete()
+                }
+            check(logsCleared && textCleared) {
                 "Android logs could not be cleared"
             }
         }
@@ -385,6 +621,7 @@ internal class AndroidLogStore internal constructor(
                 "written_count",
                 "dropped_event_count",
                 "write_failure_count",
+                "text_write_failure_count",
                 "clear_failure_count",
                 "queued_event_count",
                 "read_failure_count",
@@ -435,12 +672,64 @@ internal class AndroidLogStore internal constructor(
                 ) {
                     return false
                 }
-                for (key in listOf("connection_generation", "network_generation", "stop_ticket")) {
+                for (key in listOf(
+                    "connection_generation",
+                    "network_generation",
+                    "stop_ticket",
+                    "handoff_elapsed_ms",
+                    "handoff_timeout_ms",
+                    "direct_udp_datagrams",
+                    "direct_quic_packets",
+                    "direct_quic_rejected",
+                    "helper_quic_packets",
+                    "probe_packets_queued",
+                    "probe_packets_sent",
+                    "direct_ack_bytes",
+                    "direct_ack_updates",
+                    "direct_pto_count",
+                    "direct_probe_responses",
+                )) {
                     if (source.has(key) &&
                         ((source.opt(key) as? Number)?.toLong()?.takeIf { it >= 0 }) == null
                     ) {
                         return false
                     }
+                }
+                for ((key, values) in listOf(
+                    "helper_name" to HELPER_NAMES,
+                    "helper_protocol" to HELPER_PROTOCOLS,
+                    "helper_underlay_result" to HELPER_UNDERLAY_RESULTS,
+                    "helper_tunnel_result" to HELPER_TUNNEL_RESULTS,
+                    "warmup_result" to WARMUP_RESULTS,
+                    "migration_result" to MIGRATION_RESULTS,
+                    "warp_status" to WARP_STATUSES,
+                )) {
+                    if (source.has(key) && source.opt(key) !in values) return false
+                }
+                for ((key, pattern) in listOf(
+                    "helper_server_name" to HELPER_SERVER_NAME,
+                    "helper_endpoint" to HELPER_ENDPOINT,
+                    "helper_region" to HELPER_REGION,
+                    "warp_exit_loc" to WARP_LOC,
+                    "warp_exit_colo" to WARP_COLO,
+                )) {
+                    if (source.has(key) && (source.opt(key) as? String)?.let(pattern::matches) != true) {
+                        return false
+                    }
+                }
+                if (source.has("handoff_phase") &&
+                    (source.opt("handoff_phase") as? String)?.let(ALLOWED_HANDOFF_PHASES::contains) != true
+                ) {
+                    return false
+                }
+                if (source.has("handoff_phase") &&
+                    source.optString("event") !in
+                    setOf(
+                        Event.REGION_HANDOFF_PHASE.name,
+                        Event.REGION_HANDOFF_FAILED.name,
+                    )
+                ) {
+                    return false
                 }
                 true
             }.getOrDefault(false)

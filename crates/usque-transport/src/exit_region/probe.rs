@@ -12,10 +12,10 @@ const V6: [u8; 16] = [
 
 /// The direct helper capability only permits carrier/control sockets.
 /// Keep CONNECT isolated from the business dialer and restrict its target.
-struct SocksTrace(Arc<crate::proxy_exit::ProxyDialer>);
+struct ProxyTrace(Arc<crate::proxy_exit::ProxyDialer>);
 
 #[async_trait::async_trait]
-impl TcpDialer for SocksTrace {
+impl TcpDialer for ProxyTrace {
     async fn connect(
         &self,
         target: TcpTarget,
@@ -26,10 +26,9 @@ impl TcpDialer for SocksTrace {
         if target.socket_address() != Some((V4, 443).into()) {
             return Err(DialError::InvalidTarget);
         }
-        let (mut stream, _) = self.0.control_server(deadline, cancel).await?;
-        self.0.authenticate(&mut stream, deadline, cancel).await?;
-        crate::proxy_exit::socks_command(&mut stream, 1, &target).await?;
-        Ok(stream)
+        self.0
+            .connect(target, deadline, cancel, FlowClass::TunnelCarrier)
+            .await
     }
 }
 
@@ -48,9 +47,9 @@ pub(super) async fn helper_country(helper: &Helper, cancel: &CancellationToken) 
             }
             (network.as_ref().clone(), v6)
         }
-        Helper::Socks(proxy) => (
+        Helper::Proxy(proxy) => (
             InternalNetwork::for_streams(
-                Arc::new(SocksTrace(proxy.clone())),
+                Arc::new(ProxyTrace(proxy.clone())),
                 proxy.network.health(),
                 cancel.child_token(),
             ),

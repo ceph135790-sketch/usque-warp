@@ -1,0 +1,170 @@
+name: Android clone — permanently signed test APK
+
+on:
+  # workflow_dispatch is available once this workflow is also on the default branch.
+  # Until then, a deliberate request-file push on the feature branch is the safe entry point.
+  push:
+    branches:
+      - feature/region-handoff-stage1
+    paths:
+      - .github/workflows/android-clone-test.request
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: Build the Redmi 2 ARM64 clone APK with the persistent test signing key
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-clone-signed-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  android-arm64:
+    name: Redmi 2 clone — ARM64 signed APK
+    if: ${{ github.ref == 'refs/heads/feature/region-handoff-stage1' && ((github.event_name == 'workflow_dispatch' && inputs.confirm) || github.event_name == 'push') }}
+    runs-on: ubuntu-24.04
+    environment: redmi2-clone-signing
+    timeout-minutes: 180
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CMAKE_GENERATOR: Ninja
+      FLUTTER_COMMIT: 84fc5cbb223bc12f83d65b647ff8a56caf779ffd
+      FLUTTER_VERSION: 3.44.7
+      USQUE_ANDROID_APPLICATION_ID: io.github.georgexie2333.usque.redmi2clone
+      USQUE_ANDROID_ABI: arm64-v8a
+      ANDROID_CLONE_SIGNER_SHA256: ${{ vars.ANDROID_CLONE_SIGNER_SHA256 }}
+      CLONE_KEYSTORE_BASE64: ${{ secrets.ANDROID_CLONE_KEYSTORE_BASE64 }}
+      CLONE_STORE_PASSWORD: ${{ secrets.ANDROID_CLONE_STORE_PASSWORD }}
+      CLONE_KEY_ALIAS: ${{ secrets.ANDROID_CLONE_KEY_ALIAS }}
+      CLONE_KEY_PASSWORD: ${{ secrets.ANDROID_CLONE_KEY_PASSWORD }}
+    steps:
+      - name: Checkout selected feature branch only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Reject an unexpected source ref
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = "refs/heads/feature/region-handoff-stage1"
+          test "$GITHUB_SHA" = "$(git rev-parse HEAD)"
+
+      - name: Validate explicit signing request
+        if: ${{ github.event_name == 'push' }}
+        run: |
+          set -euo pipefail
+          request_file=.github/workflows/android-clone-test.request
+          test -s "$request_file"
+          mapfile -t request_lines < <(tr -d '\r' < "$request_file")
+          test "${#request_lines[@]}" -eq 2
+          test "${request_lines[0]}" = "build-redmi2-clone-arm64"
+          [[ "${request_lines[1]}" =~ ^request-id=[A-Za-z0-9][A-Za-z0-9._-]{7,63}$ ]]
+
+      - name: Validate persistent signing inputs
+        run: |
+          set -euo pipefail
+          for value in "$CLONE_KEYSTORE_BASE64" "$CLONE_STORE_PASSWORD" "$CLONE_KEY_ALIAS" "$CLONE_KEY_PASSWORD" "$ANDROID_CLONE_SIGNER_SHA256"; do
+            test -n "$value" || { echo "A required redmi2-clone-signing environment value is missing." >&2; exit 1; }
+          done
+          expected="$(tr -d ':' <<<"$ANDROID_CLONE_SIGNER_SHA256" | tr '[:upper:]' '[:lower:]')"
+          [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || { echo "ANDROID_CLONE_SIGNER_SHA256 must be a SHA-256 certificate fingerprint." >&2; exit 1; }
+          keystore="$RUNNER_TEMP/usque-redmi2-clone.jks"
+          printf '%s' "$CLONE_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          chmod 600 "$keystore"
+          keytool -list -keystore "$keystore" -storepass "$CLONE_STORE_PASSWORD" -alias "$CLONE_KEY_ALIAS" >/dev/null
+          {
+            echo "USQUE_ANDROID_KEYSTORE=$keystore"
+            echo "USQUE_ANDROID_STORE_PASSWORD=$CLONE_STORE_PASSWORD"
+            echo "USQUE_ANDROID_KEY_ALIAS=$CLONE_KEY_ALIAS"
+            echo "USQUE_ANDROID_KEY_PASSWORD=$CLONE_KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
+
+      - name: Install Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install pinned Rust and Android toolchains
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.97.1 --profile minimal --component clippy
+          rustup default 1.97.1
+          rustup target add aarch64-linux-android
+          android_sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          test -n "$android_sdk"
+          sdkmanager="$android_sdk/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$sdkmanager"
+          "$sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.14206865" "cmake;3.22.1"
+
+      - name: Install Flutter from pinned commit
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/flutter"
+          git -C "$RUNNER_TEMP/flutter" init
+          git -C "$RUNNER_TEMP/flutter" remote add origin https://github.com/flutter/flutter.git
+          git -C "$RUNNER_TEMP/flutter" fetch --depth 1 origin "refs/tags/$FLUTTER_VERSION:refs/tags/$FLUTTER_VERSION"
+          git -C "$RUNNER_TEMP/flutter" checkout --detach "refs/tags/$FLUTTER_VERSION"
+          test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = "$FLUTTER_COMMIT"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+
+      - name: Build Rust Android ARM64 libraries
+        shell: pwsh
+        run: ./tool/build_android_rust.ps1 -AbiFilter arm64-v8a -CargoAction build
+
+      - name: Resolve locked Flutter packages
+        working-directory: apps/usque_gui
+        run: flutter --suppress-analytics pub get --enforce-lockfile
+
+      - name: Build permanently signed Redmi 2 clone APK
+        working-directory: apps/usque_gui
+        run: |
+          set -euo pipefail
+          flutter --suppress-analytics build apk --release --split-per-abi --target-platform android-arm64 --no-pub
+
+      - name: Verify package, ABI, version, alignment and permanent signer
+        run: |
+          set -euo pipefail
+          android_sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          test -n "$android_sdk"
+          source_dir=apps/usque_gui/build/app/outputs/flutter-apk
+          apk="$source_dir/app-arm64-v8a-release.apk"
+          test -s "$apk"
+          base_version_code="$(sed -nE 's/^version: [^+]+\+([0-9]+)\r?$/\1/p' apps/usque_gui/pubspec.yaml)"
+          [[ "$base_version_code" =~ ^[1-9][0-9]*$ ]]
+          python tool/verify_android_apk.py --apk "$apk" --abis arm64-v8a --version-code "$((base_version_code * 1000 + 2))" --application-id "$USQUE_ANDROID_APPLICATION_ID" --aapt2 "$android_sdk/build-tools/36.0.0/aapt2" --zipalign "$android_sdk/build-tools/36.0.0/zipalign"
+          apksigner="$android_sdk/build-tools/36.0.0/apksigner"
+          signer_output="$("$apksigner" verify --verbose --print-certs "$apk")"
+          printf '%s\n' "$signer_output"
+          actual="$(sed -nE 's/.*certificate SHA-256 digest: *([0-9A-Fa-f:]+).*/\1/p' <<<"$signer_output" | head -n1 | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          expected="$(tr -d ':' <<<"$ANDROID_CLONE_SIGNER_SHA256" | tr '[:upper:]' '[:lower:]')"
+          if [[ -z "$actual" || "$actual" != "$expected" ]]; then
+            echo "APK signer does not match the persistent Redmi clone identity." >&2
+            exit 1
+          fi
+          entries="$RUNNER_TEMP/redmi2-clone.entries"
+          unzip -Z1 "$apk" > "$entries"
+          actual_abis="$(sed -nE 's#^lib/([^/]+)/.*#\1#p' "$entries" | sort -u | paste -sd ' ' -)"
+          test "$actual_abis" = "arm64-v8a"
+          test "$(find "$source_dir" -maxdepth 1 -type f -name '*.apk' | wc -l)" -eq 1
+          echo "SIGNED_ANDROID_APK_OK=$apk"
+
+      - name: Publish permanent-signed Redmi 2 clone APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: usque-redmi2-clone-arm64-permanent-signed
+          path: apps/usque_gui/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Remove signing material and build output
+        if: ${{ always() }}
+        run: |
+          if [[ -n "${USQUE_ANDROID_KEYSTORE:-}" ]]; then rm -f -- "$USQUE_ANDROID_KEYSTORE"; fi
+          rm -rf apps/usque_gui/build apps/usque_gui/android/app/src/main/jniLibs

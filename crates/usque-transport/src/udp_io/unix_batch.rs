@@ -11,7 +11,7 @@ use super::receive_reservation::ReceiveReservation;
 use super::segment::{SegmentedSend, segment_run};
 use super::{
     ReceiveDrainBudget, ReceivedDatagram, RecvBatch, SendDatagram, UDP_ACTOR_DRAIN_LIMIT,
-    UDP_BATCH_SIZE, UDP_RECEIVE_SLOT_SIZE, receive_pool_exhausted_error,
+    UDP_BATCH_SIZE, UDP_RECEIVE_SLOT_SIZE, UdpReceivePath, receive_pool_exhausted_error,
 };
 use crate::network_quality::NetworkQualityTelemetry;
 
@@ -143,6 +143,7 @@ pub(super) fn try_recv_batch(
                 length: message.msg_len as usize,
                 source,
                 destination: local_address,
+                path: UdpReceivePath::Direct,
             });
         }
         if received < requested {

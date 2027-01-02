@@ -1,6 +1,6 @@
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
 use async_trait::async_trait;
@@ -399,11 +399,123 @@ impl PreparedTcpSocket {
     }
 }
 
+/// A privacy-safe event from the temporary Exit Region helper-to-direct
+/// handoff. Platforms may persist these in their native application logger.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegionHandoffLogPhase {
+    HelperSelected,
+    HelperUnderlayStarted,
+    HelperUnderlayConnected,
+    HelperUnderlayFailed,
+    HelperConnectStarted,
+    HelperTcpConnected,
+    HelperConnectFailed,
+    HelperH2Started,
+    HelperH2Accepted,
+    HelperH2Failed,
+    HelperGeoProbeStarted,
+    HelperGeoProbeCompleted,
+    HelperGeoProbeFailed,
+    ConnectIpAccepted,
+    WarmupStarted,
+    WarmupCompleted,
+    WarmupTimedOut,
+    WarmupFailed,
+    DirectStarted,
+    ProbeCreated,
+    ProbeQueued,
+    DirectQuicAccepted,
+    DirectDataPlaneConfirmed,
+    DirectProgress,
+    DirectStable,
+    HelperClosed,
+    WarpExitObserved,
+    Failed,
+}
+
+impl RegionHandoffLogPhase {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::HelperSelected => "helper_selected",
+            Self::HelperUnderlayStarted => "helper_underlay_started",
+            Self::HelperUnderlayConnected => "helper_underlay_connected",
+            Self::HelperUnderlayFailed => "helper_underlay_failed",
+            Self::HelperConnectStarted => "helper_connect_started",
+            Self::HelperTcpConnected => "helper_tcp_connected",
+            Self::HelperConnectFailed => "helper_connect_failed",
+            Self::HelperH2Started => "helper_h2_started",
+            Self::HelperH2Accepted => "helper_h2_accepted",
+            Self::HelperH2Failed => "helper_h2_failed",
+            Self::HelperGeoProbeStarted => "helper_geo_probe_started",
+            Self::HelperGeoProbeCompleted => "helper_geo_probe_completed",
+            Self::HelperGeoProbeFailed => "helper_geo_probe_failed",
+            Self::ConnectIpAccepted => "connect_ip_accepted",
+            Self::WarmupStarted => "warmup_started",
+            Self::WarmupCompleted => "warmup_completed",
+            Self::WarmupTimedOut => "warmup_timed_out",
+            Self::WarmupFailed => "warmup_failed",
+            Self::DirectStarted => "direct_started",
+            Self::ProbeCreated => "probe_created",
+            Self::ProbeQueued => "probe_queued",
+            Self::DirectQuicAccepted => "direct_quic_accepted",
+            Self::DirectDataPlaneConfirmed => "direct_data_plane_confirmed",
+            Self::DirectProgress => "direct_progress",
+            Self::DirectStable => "direct_stable",
+            Self::HelperClosed => "helper_closed",
+            Self::WarpExitObserved => "warp_exit_observed",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// Bounded, credential-free context for one Exit Region handoff. Endpoint
+/// addresses are included deliberately for local diagnostics; credentials and
+/// arbitrary profile text are never copied here.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RegionHandoffLogMetadata {
+    pub helper_name: Option<String>,
+    pub helper_protocol: Option<String>,
+    pub helper_server_name: Option<String>,
+    pub helper_endpoint: Option<String>,
+    pub helper_region: Option<String>,
+    pub helper_underlay_result: Option<String>,
+    pub helper_tunnel_result: Option<String>,
+    pub warmup_result: Option<String>,
+    pub migration_result: Option<String>,
+    pub warp_exit_loc: Option<String>,
+    pub warp_exit_colo: Option<String>,
+    pub warp_status: Option<String>,
+}
+
+pub(crate) type SharedRegionHandoffLogMetadata = Arc<Mutex<RegionHandoffLogMetadata>>;
+
+/// Structured handoff event with bounded counters and credential-free context.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegionHandoffLogRecord {
+    pub phase: RegionHandoffLogPhase,
+    pub elapsed_ms: u64,
+    pub timeout_ms: u64,
+    pub direct_udp_datagrams: u64,
+    pub direct_quic_packets: u64,
+    pub direct_quic_rejected: u64,
+    pub helper_quic_packets: u64,
+    pub probe_packets_queued: u64,
+    pub direct_ack_bytes: u64,
+    pub direct_ack_updates: u64,
+    pub direct_pto_count: u64,
+    pub direct_probe_responses: u64,
+    pub metadata: RegionHandoffLogMetadata,
+}
+
 /// Called immediately after a socket is created and before any endpoint
 /// connection or packet is attempted.
 #[async_trait]
 pub trait SocketProtector: Send + Sync {
     fn protect(&self, socket: SocketHandle) -> Result<(), String>;
+
+    /// Optional platform sink for privacy-filtered Exit Region handoff events.
+    /// Desktop and test protectors may leave this as a no-op.
+    fn record_region_handoff(&self, _record: RegionHandoffLogRecord) {}
 
     /// Platforms whose firewall attributes ownership at creation must supply
     /// the socket itself. Callers must never fall back to a user-created FD.

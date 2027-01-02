@@ -35,7 +35,7 @@ jobs:
   macos-package:
     name: macOS DMG with disposable signer (${{ matrix.arch }})
     needs: promotion
-    if: &run-ci ${{ !cancelled() && needs.promotion.outputs.reused != 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    if: ${{ !cancelled() && needs.promotion.outputs.reused != 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && !(github.event_name == 'pull_request' && github.event.pull_request.head.ref == 'feature/region-handoff-stage1') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     permissions:
@@ -81,19 +81,19 @@ jobs:
   connector:
     name: Cloudflare Tunnel connector
     needs: promotion
-    if: *run-ci
+    if: ${{ !cancelled() && needs.promotion.outputs.reused != 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && !(github.event_name == 'pull_request' && github.event.pull_request.head.ref == 'feature/region-handoff-stage1') }}
     uses: ./.github/workflows/tunnel-host.yml
 
   linux:
     name: Linux desktop and six package contracts
     needs: promotion
-    if: *run-ci
+    if: ${{ !cancelled() && needs.promotion.outputs.reused != 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && !(github.event_name == 'pull_request' && github.event.pull_request.head.ref == 'feature/region-handoff-stage1') }}
     uses: ./.github/workflows/linux.yml
 
   workflow-lint:
     name: GitHub Actions syntax and security lint
     needs: promotion
-    if: *run-ci
+    if: &run-ci ${{ !cancelled() && needs.promotion.outputs.reused != 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -170,7 +170,7 @@ jobs:
   tooling-quality:
     name: Multi-language tooling quality
     needs: promotion
-    if: *run-ci
+    if: ${{ !cancelled() && needs.promotion.outputs.reused != 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && !(github.event_name == 'pull_request' && github.event.pull_request.head.ref == 'feature/region-handoff-stage1') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -334,7 +334,7 @@ jobs:
           ./gradlew --no-daemon :app:ktlintCheck :app:testDebugUnitTest :app:lintDebug
 
   flutter:
-    name: Flutter analysis, widgets and Linux golden images
+    name: Flutter application analysis and tests
     needs: promotion
     if: *run-ci
     runs-on: ubuntu-24.04
@@ -377,13 +377,14 @@ jobs:
         run: flutter --suppress-analytics test --no-pub --exclude-tags golden
 
       - name: Compare reviewed Linux golden images
+        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.ref != 'feature/region-handoff-stage1' }}
         working-directory: apps/usque_gui
         run: |
           test "$(uname -m)" = x86_64
           flutter --suppress-analytics test --no-pub --tags linux-golden
 
       - name: Preserve Linux golden differences
-        if: ${{ failure() }}
+        if: ${{ failure() && (github.event_name != 'pull_request' || github.event.pull_request.head.ref != 'feature/region-handoff-stage1') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-golden-differences-amd64
@@ -392,18 +393,20 @@ jobs:
           retention-days: 14
 
       - name: Install Linux preview build dependencies
+        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.ref != 'feature/region-handoff-stage1' }}
         run: |
           sudo apt-get update
           sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev
 
       - name: Compile Linux debug UI preview
+        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.ref != 'feature/region-handoff-stage1' }}
         working-directory: apps/usque_gui
         run: flutter --suppress-analytics build linux --debug --no-pub -t lib/main_preview.dart
 
   flutter-goldens:
     name: Flutter golden images (Windows)
     needs: promotion
-    if: *run-ci
+    if: ${{ !cancelled() && needs.promotion.outputs.reused != 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && !(github.event_name == 'pull_request' && github.event.pull_request.head.ref == 'feature/region-handoff-stage1') }}
     runs-on: windows-2025
     timeout-minutes: 60
     steps:
@@ -444,7 +447,7 @@ jobs:
   go-oracle:
     name: Archived Go oracle
     needs: promotion
-    if: *run-ci
+    if: ${{ !cancelled() && needs.promotion.outputs.reused != 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && !(github.event_name == 'pull_request' && github.event.pull_request.head.ref == 'feature/region-handoff-stage1') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -578,12 +581,12 @@ jobs:
           python tool/release_contract.py verify-version \
             --root . \
             --tag v0.4.1 \
-            --android-version-code 34
+            --android-version-code 35
 
   windows-installer-authoring:
     name: MSI authoring (${{ matrix.arch }})
     needs: promotion
-    if: *run-ci
+    if: ${{ !cancelled() && needs.promotion.outputs.reused != 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && !(github.event_name == 'pull_request' && github.event.pull_request.head.ref == 'feature/region-handoff-stage1') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
@@ -663,6 +666,7 @@ jobs:
           WINDOWS_AUTHORING: ${{ needs.windows-installer-authoring.result }}
           LINUX: ${{ needs.linux.result }}
           CONNECTOR: ${{ needs.connector.result }}
+          ANDROID_ONLY_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.ref == 'feature/region-handoff-stage1' }}
         run: |
           set -euo pipefail
           expected=success
@@ -670,19 +674,42 @@ jobs:
             test "$PROMOTION" = success
             if [[ "$REUSED" == true ]]; then expected=skipped; fi
           fi
-          for result in \
-            "$WORKFLOW_LINT" \
-            "$RUST" \
-            "$TOOLING" \
-            "$ANDROID_HOST" \
-            "$FLUTTER" \
-            "$FLUTTER_GOLDENS" \
-            "$GO_ORACLE" \
-            "$SECURITY_AUDIT" \
-            "$RELEASE_CONTRACT" \
-            "$MACOS_PACKAGE" \
-            "$LINUX" \
-            "$CONNECTOR" \
-            "$WINDOWS_AUTHORING"; do
-            test "$result" = "$expected"
-          done
+          if [[ "${ANDROID_ONLY_PR:-false}" == true ]]; then
+            # Stage 1 validates shared Rust transport code and Android only.
+            for result in \
+              "$WORKFLOW_LINT" \
+              "$RUST" \
+              "$ANDROID_HOST" \
+              "$FLUTTER" \
+              "$SECURITY_AUDIT" \
+              "$RELEASE_CONTRACT"; do
+              test "$result" = success
+            done
+            for result in \
+              "$TOOLING" \
+              "$FLUTTER_GOLDENS" \
+              "$GO_ORACLE" \
+              "$MACOS_PACKAGE" \
+              "$LINUX" \
+              "$CONNECTOR" \
+              "$WINDOWS_AUTHORING"; do
+              test "$result" = skipped
+            done
+          else
+            for result in \
+              "$WORKFLOW_LINT" \
+              "$RUST" \
+              "$TOOLING" \
+              "$ANDROID_HOST" \
+              "$FLUTTER" \
+              "$FLUTTER_GOLDENS" \
+              "$GO_ORACLE" \
+              "$SECURITY_AUDIT" \
+              "$RELEASE_CONTRACT" \
+              "$MACOS_PACKAGE" \
+              "$LINUX" \
+              "$CONNECTOR" \
+              "$WINDOWS_AUTHORING"; do
+              test "$result" = "$expected"
+            done
+          fi

@@ -647,6 +647,7 @@ async fn run(
             }
         }
     }));
+    let region_logger: Arc<dyn usque_transport::SocketProtector> = Arc::clone(&protector);
     let (region_tx, mut region_rx) = tokio::sync::watch::channel(None);
     let region_status = Arc::clone(&status);
     let region_cancel = cancellation.clone();
@@ -672,7 +673,7 @@ async fn run(
         let startup = Box::pin(DataPlaneRuntime::start_with_vpngate_and_telemetry(
             &profile,
             identity,
-            protector,
+            Arc::clone(&protector),
             Some(pin_refresher),
             geo_policy,
             usque_transport::VpnGateStart {
@@ -756,6 +757,7 @@ async fn run(
         cancellation: cancellation.clone(),
         exit_probe: ExitProbeTask::default(),
         connection_deadline,
+        region_logger,
     };
     spawn_exit_probe(&gate_context, &tunnel, &profile);
 
@@ -795,6 +797,10 @@ fn spawn_exit_probe(context: &GateContext, tunnel: &DataPlaneRuntime, profile: &
     // local frontend listeners can also apply explicit direct-routing rules.
     let network = tunnel.internal_network();
     let status = Arc::clone(&context.snapshot);
+    let region_logger = Arc::clone(&context.region_logger);
+    let region_enabled = profile.active_region().is_some();
+    let region_exit_logged = Arc::new(AtomicBool::new(false));
+    let region_exit_logged_callback = Arc::clone(&region_exit_logged);
     let gate_generation = profile
         .chain_enabled()
         .then(|| tunnel.gate_status().generation);
@@ -810,6 +816,44 @@ fn spawn_exit_probe(context: &GateContext, tunnel: &DataPlaneRuntime, profile: &
                     })
                 })
             {
+                if region_enabled
+                    && !region_exit_logged_callback.load(std::sync::atomic::Ordering::Acquire)
+                    && let Some(location) = exit.primary_location()
+                    && region_exit_logged_callback
+                        .compare_exchange(
+                            false,
+                            true,
+                            std::sync::atomic::Ordering::AcqRel,
+                            std::sync::atomic::Ordering::Acquire,
+                        )
+                        .is_ok()
+                {
+                    region_logger.record_region_handoff(usque_transport::RegionHandoffLogRecord {
+                        phase: usque_transport::RegionHandoffLogPhase::WarpExitObserved,
+                        elapsed_ms: 0,
+                        timeout_ms: 30_000,
+                        direct_udp_datagrams: 0,
+                        direct_quic_packets: 0,
+                        direct_quic_rejected: 0,
+                        helper_quic_packets: 0,
+                        probe_packets_queued: 0,
+                        direct_ack_bytes: 0,
+                        direct_ack_updates: 0,
+                        direct_pto_count: 0,
+                        direct_probe_responses: 0,
+                        metadata: usque_transport::RegionHandoffLogMetadata {
+                            migration_result: Some("success".to_owned()),
+                            warp_exit_loc: Some(location.country_code.clone()),
+                            warp_exit_colo: location.colo.clone(),
+                            warp_status: Some(if location.warp {
+                                "on".to_owned()
+                            } else {
+                                "off".to_owned()
+                            }),
+                            ..Default::default()
+                        },
+                    });
+                }
                 apply_exit(&mut snapshot, exit);
             }
             std::future::ready(())
@@ -832,6 +876,7 @@ struct GateContext {
     cancellation: CancellationToken,
     exit_probe: ExitProbeTask,
     connection_deadline: Arc<Mutex<Option<Instant>>>,
+    region_logger: Arc<dyn usque_transport::SocketProtector>,
 }
 
 struct PendingPacketIo<'a, F> {

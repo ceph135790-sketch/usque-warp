@@ -266,6 +266,246 @@ class AndroidLogStoreTest {
     }
 
     @Test
+    fun exitRegionHandoffPhasesAndCountersSurviveDiagnosticRedaction() {
+        val directory = Files.createTempDirectory("usque-region-handoff-log-test").toFile()
+        try {
+            val store = AndroidLogStore(directory, Executor(Runnable::run))
+            store.record(
+                AndroidLogStore.Event.REGION_HANDOFF_PHASE,
+                phase = "connectingH3",
+                mode = "vpn",
+                transport = "h3",
+                handoffPhase = "direct_data_plane_confirmed",
+                handoffElapsedMs = 1_240,
+                handoffTimeoutMs = 10_000,
+                directUdpDatagrams = 8,
+                directQuicPackets = 3,
+                directQuicRejected = 5,
+                helperQuicPackets = 8,
+                probePacketsQueued = 2,
+                directAckBytes = 512,
+                directAckUpdates = 4,
+                directPtoCount = 1,
+                directProbeResponses = 3,
+            )
+            store.record(
+                AndroidLogStore.Event.REGION_HANDOFF_FAILED,
+                phase = "error",
+                mode = "vpn",
+                transport = "h3",
+                handoffPhase = "failed",
+                handoffElapsedMs = 10_000,
+                handoffTimeoutMs = 10_000,
+                directQuicPackets = 0,
+                helperQuicPackets = 14,
+                probePacketsQueued = 22,
+            )
+
+            val snapshot = store.capture().get()
+            val safe = AndroidLogStore.fromMap(snapshot.toMap())!!
+            val entries =
+                safe.lines
+                    .lineSequence()
+                    .filter { it.isNotBlank() }
+                    .map(::JSONObject)
+                    .toList()
+
+            assertEquals(2, entries.size)
+            assertEquals("REGION_HANDOFF_PHASE", entries[0].getString("event"))
+            assertEquals("direct_data_plane_confirmed", entries[0].getString("handoff_phase"))
+            assertEquals(1_240L, entries[0].getLong("handoff_elapsed_ms"))
+            assertEquals(10_000L, entries[0].getLong("handoff_timeout_ms"))
+            assertEquals(8L, entries[0].getLong("direct_udp_datagrams"))
+            assertEquals(3L, entries[0].getLong("direct_quic_packets"))
+            assertEquals(5L, entries[0].getLong("direct_quic_rejected"))
+            assertEquals(8L, entries[0].getLong("helper_quic_packets"))
+            assertEquals(2L, entries[0].getLong("probe_packets_queued"))
+            assertEquals(512L, entries[0].getLong("direct_ack_bytes"))
+            assertEquals(4L, entries[0].getLong("direct_ack_updates"))
+            assertEquals(1L, entries[0].getLong("direct_pto_count"))
+            assertEquals(3L, entries[0].getLong("direct_probe_responses"))
+            assertEquals("REGION_HANDOFF_FAILED", entries[1].getString("event"))
+            assertEquals("WARN", entries[1].getString("level"))
+            assertEquals("failed", entries[1].getString("handoff_phase"))
+
+            val hostile =
+                AndroidLogStore.fromMap(
+                    mapOf(
+                        "lines" to safe.lines +
+                            safe.lines.replace("direct_data_plane_confirmed", "private-endpoint.example"),
+                        "health" to safe.health,
+                    ),
+                )!!
+            assertEquals(1L, hostile.health["omitted_line_count"])
+            assertFalse(hostile.lines.contains("private-endpoint.example"))
+
+            val legacy = safe.lines.replace("probe_packets_queued", "probe_packets_sent")
+            val legacySnapshot =
+                AndroidLogStore.fromMap(mapOf("lines" to legacy, "health" to safe.health))!!
+            assertTrue(legacySnapshot.lines.contains("probe_packets_sent"))
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun readableConnectionLogMirrorsRedactedEventsAndClearRemovesBothFiles() {
+        val parent = Files.createTempDirectory("usque-readable-log-test").toFile()
+        val directory = parent.resolve("json")
+        val textDirectory = parent.resolve("external/UsqueClone")
+        try {
+            val store =
+                AndroidLogStore(
+                    directory,
+                    Executor(Runnable::run),
+                    textDirectory = textDirectory,
+                )
+            store.record(
+                AndroidLogStore.Event.REGION_HANDOFF_PHASE,
+                phase = "connectingH3",
+                mode = "vpn",
+                transport = "h3",
+                handoffPhase = "direct_progress",
+                handoffElapsedMs = 2_500,
+                handoffTimeoutMs = 45_000,
+                directUdpDatagrams = 16,
+                directQuicPackets = 8,
+                directQuicRejected = 8,
+                helperQuicPackets = 21,
+                probePacketsQueued = 5,
+                directAckBytes = 1_024,
+                directAckUpdates = 9,
+                directPtoCount = 0,
+                directProbeResponses = 3,
+                helperName = "Proton VPN",
+                helperProtocol = "wireguard",
+                helperServerName = "pl-1.protonvpn.net",
+                helperEndpoint = "185.159.157.1:51820",
+                helperRegion = "Poland (PL)",
+                helperUnderlayResult = "connected",
+                helperTunnelResult = "connected",
+                warmupResult = "timed_out",
+                migrationResult = "success",
+                warpExitLoc = "JP",
+                warpExitColo = "NRT",
+                warpStatus = "on",
+            )
+            store.record(
+                AndroidLogStore.Event.REGION_HANDOFF_PHASE,
+                mode = "vpn",
+                transport = "h3",
+                handoffPhase = "warp_exit_observed",
+                helperName = "Bearer_private_token",
+                helperProtocol = "unknown",
+                helperServerName = "bad host; token",
+                helperEndpoint = "private endpoint",
+                helperRegion = "private token",
+                warpExitLoc = "Japan",
+                warpExitColo = "Narita",
+                warpStatus = "true",
+            )
+            store.record(
+                AndroidLogStore.Event.REGION_HANDOFF_PHASE,
+                mode = "vpn",
+                transport = "h2",
+                handoffPhase = "helper_h2_accepted",
+                handoffElapsedMs = 180,
+                handoffTimeoutMs = 12_000,
+            )
+            store.record(
+                AndroidLogStore.Event.CONNECTION_FAILED,
+                phase = "error",
+                mode = "vpn",
+                transport = "h3",
+                errorType = "ANDROID_RUNTIME_FAILED",
+            )
+            store.capture().get()
+
+            val textFile = textDirectory.resolve("connection-detail.txt")
+            val readable = textFile.readText()
+            assertTrue(readable.contains("REGION_HANDOFF_PHASE"))
+            assertTrue(readable.contains("handoff_phase=direct_progress"))
+            assertTrue(readable.contains("handoff_phase=helper_h2_accepted"))
+            assertTrue(readable.contains("direct_udp_datagrams=16"))
+            assertTrue(readable.contains("direct_quic_packets=8"))
+            assertTrue(readable.contains("direct_quic_rejected=8"))
+            assertTrue(readable.contains("probe_packets_queued=5"))
+            assertTrue(readable.contains("direct_ack_bytes=1024"))
+            assertTrue(readable.contains("direct_ack_updates=9"))
+            assertTrue(readable.contains("direct_pto_count=0"))
+            assertTrue(readable.contains("direct_probe_responses=3"))
+            assertTrue(readable.contains("helper_name=Proton VPN"))
+            assertTrue(readable.contains("helper_protocol=wireguard"))
+            assertTrue(readable.contains("helper_server_name=pl-1.protonvpn.net"))
+            assertTrue(readable.contains("helper_endpoint=185.159.157.1:51820"))
+            assertTrue(readable.contains("helper_region=Poland (PL)"))
+            assertTrue(readable.contains("helper_underlay_result=connected"))
+            assertTrue(readable.contains("helper_tunnel_result=connected"))
+            assertTrue(readable.contains("warmup_result=timed_out"))
+            assertTrue(readable.contains("migration_result=success"))
+            assertTrue(readable.contains("warp_exit_loc=JP"))
+            assertTrue(readable.contains("warp_exit_colo=NRT"))
+            assertTrue(readable.contains("warp_status=on"))
+            assertFalse(readable.contains("Bearer_private_token"))
+            assertFalse(readable.contains("private endpoint"))
+            assertFalse(readable.contains("Narita"))
+            assertTrue(readable.contains("handoff_phase=warp_exit_observed"))
+            assertTrue(readable.contains("CONNECTION_FAILED"))
+            assertTrue(readable.contains("error_code=ANDROID_RUNTIME_FAILED"))
+            assertFalse(readable.contains("private-token"))
+
+            store.clear()
+            assertFalse(textFile.exists())
+            assertEquals("", store.capture().get().lines)
+        } finally {
+            parent.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun warmupPhasesSurviveDiagnosticFilteringAndReadableExport() {
+        val parent = Files.createTempDirectory("usque-warmup-log-test").toFile()
+        val directory = parent.resolve("json")
+        val textDirectory = parent.resolve("external/UsqueClone")
+        try {
+            val store =
+                AndroidLogStore(
+                    directory,
+                    Executor(Runnable::run),
+                    textDirectory = textDirectory,
+                )
+            val phases =
+                listOf(
+                    "warmup_started",
+                    "warmup_completed",
+                    "warmup_timed_out",
+                    "warmup_failed",
+                )
+            phases.forEach { handoffPhase ->
+                store.record(
+                    AndroidLogStore.Event.REGION_HANDOFF_PHASE,
+                    phase = "connectingH3",
+                    mode = "vpn",
+                    transport = "h3",
+                    handoffPhase = handoffPhase,
+                    handoffElapsedMs = 250,
+                    handoffTimeoutMs = 30_000,
+                )
+            }
+
+            val snapshot = store.capture().get()
+            val safe = AndroidLogStore.fromMap(snapshot.toMap())!!
+            val readable = textDirectory.resolve("connection-detail.txt").readText()
+            phases.forEach { phase ->
+                assertTrue(safe.lines.contains(phase))
+                assertTrue(readable.contains("handoff_phase=$phase"))
+            }
+        } finally {
+            parent.deleteRecursively()
+        }
+    }
+
+    @Test
     fun malformedOrUnknownLinesAreExcludedFromDiagnostics() {
         val directory = Files.createTempDirectory("usque-log-test").toFile()
         try {

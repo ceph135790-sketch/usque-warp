@@ -78,6 +78,38 @@ class UsqueVpnService : VpnService() {
 
         private const val NATIVE_STATUS_INTERVAL_MILLIS = 1_000L
         private const val PHYSICAL_NETWORK_WAIT_MILLIS = 8_000L
+        private val REGION_HANDOFF_LOG_PHASES =
+            setOf(
+                "helper_selected",
+                "helper_underlay_started",
+                "helper_underlay_connected",
+                "helper_underlay_failed",
+                "warp_exit_observed",
+                "helper_connect_started",
+                "helper_tcp_connected",
+                "helper_connect_failed",
+                "helper_h2_started",
+                "helper_h2_accepted",
+                "helper_h2_failed",
+                "helper_geo_probe_started",
+                "helper_geo_probe_completed",
+                "helper_geo_probe_failed",
+                "connect_ip_accepted",
+                "warmup_started",
+                "warmup_completed",
+                "warmup_timed_out",
+                "warmup_failed",
+                "direct_started",
+                "probe_created",
+                "probe_queued",
+                "probe_sent",
+                "direct_quic_accepted",
+                "direct_data_plane_confirmed",
+                "direct_progress",
+                "direct_stable",
+                "helper_closed",
+                "failed",
+            )
         private const val SPLIT_DNS_IPV4 = "198.18.0.1"
         private const val SPLIT_DNS_IPV6 = "fd00::1"
         internal const val RECOVERY_PREFERENCES = "usque_vpn_recovery_v1"
@@ -423,6 +455,76 @@ class UsqueVpnService : VpnService() {
     @Keep
     fun endpointSubscriptionDownloadPhase(): String =
         if (destroyed || runtimeReconfigureInFlight) "" else snapshotState.phase
+
+    /**
+     * Native QUIC transport callback. Persist only bounded phase names and
+     * counters; the native side never forwards endpoint addresses or packets.
+     * Posting to main keeps ServiceLogContext and clear/pause state consistent.
+     */
+    @Keep
+    fun recordNativeRegionHandoff(
+        handoffPhase: String,
+        elapsedMilliseconds: Long,
+        timeoutMilliseconds: Long,
+        directUdpDatagrams: Long,
+        directQuicPackets: Long,
+        directQuicRejected: Long,
+        helperQuicPackets: Long,
+        probePacketsQueued: Long,
+        directAckBytes: Long,
+        directAckUpdates: Long,
+        directPtoCount: Long,
+        directProbeResponses: Long,
+        metadataJson: String,
+    ) {
+        if (handoffPhase !in REGION_HANDOFF_LOG_PHASES) return
+        mainHandler.post {
+            if (destroyed || snapshotState.clearing) return@post
+            val metadata =
+                metadataJson.takeIf { it.length <= 8_192 }?.let {
+                    runCatching { JSONObject(it) }.getOrNull()
+                }
+
+            fun metadataValue(key: String): String? =
+                metadata?.optString(key)?.takeIf { it.isNotBlank() && it != "null" }
+            recordLog(
+                event =
+                    if (handoffPhase == "failed") {
+                        AndroidLogStore.Event.REGION_HANDOFF_FAILED
+                    } else {
+                        AndroidLogStore.Event.REGION_HANDOFF_PHASE
+                    },
+                phase = snapshotState.phase,
+                mode = activeMode.get(),
+                transport = "h3",
+                errorType = null,
+                handoffPhase = handoffPhase,
+                handoffElapsedMs = elapsedMilliseconds,
+                handoffTimeoutMs = timeoutMilliseconds,
+                directUdpDatagrams = directUdpDatagrams,
+                directQuicPackets = directQuicPackets,
+                directQuicRejected = directQuicRejected,
+                helperQuicPackets = helperQuicPackets,
+                probePacketsQueued = probePacketsQueued,
+                directAckBytes = directAckBytes,
+                directAckUpdates = directAckUpdates,
+                directPtoCount = directPtoCount,
+                directProbeResponses = directProbeResponses,
+                helperName = metadataValue("helper_name"),
+                helperProtocol = metadataValue("helper_protocol"),
+                helperServerName = metadataValue("helper_server_name"),
+                helperEndpoint = metadataValue("helper_endpoint"),
+                helperRegion = metadataValue("helper_region"),
+                helperUnderlayResult = metadataValue("helper_underlay_result"),
+                helperTunnelResult = metadataValue("helper_tunnel_result"),
+                warmupResult = metadataValue("warmup_result"),
+                migrationResult = metadataValue("migration_result"),
+                warpExitLoc = metadataValue("warp_exit_loc"),
+                warpExitColo = metadataValue("warp_exit_colo"),
+                warpStatus = metadataValue("warp_status"),
+            )
+        }
+    }
 
     private fun refreshDueEndpointSubscriptions() {
         val phase = endpointSubscriptionDownloadPhase()
@@ -3491,6 +3593,30 @@ class UsqueVpnService : VpnService() {
         transport: String? = null,
         errorType: String? = snapshotState.errorCode,
         stopTicket: Long? = null,
+        handoffPhase: String? = null,
+        handoffElapsedMs: Long? = null,
+        handoffTimeoutMs: Long? = null,
+        directUdpDatagrams: Long? = null,
+        directQuicPackets: Long? = null,
+        directQuicRejected: Long? = null,
+        helperQuicPackets: Long? = null,
+        probePacketsQueued: Long? = null,
+        directAckBytes: Long? = null,
+        directAckUpdates: Long? = null,
+        directPtoCount: Long? = null,
+        directProbeResponses: Long? = null,
+        helperName: String? = null,
+        helperProtocol: String? = null,
+        helperServerName: String? = null,
+        helperEndpoint: String? = null,
+        helperRegion: String? = null,
+        helperUnderlayResult: String? = null,
+        helperTunnelResult: String? = null,
+        warmupResult: String? = null,
+        migrationResult: String? = null,
+        warpExitLoc: String? = null,
+        warpExitColo: String? = null,
+        warpStatus: String? = null,
         context: ServiceLogContext = currentLogContext(),
     ) {
         if (snapshotState.clearing) return
@@ -3504,6 +3630,30 @@ class UsqueVpnService : VpnService() {
             context.connectionGeneration,
             context.networkGeneration,
             stopTicket,
+            handoffPhase,
+            handoffElapsedMs,
+            handoffTimeoutMs,
+            directUdpDatagrams,
+            directQuicPackets,
+            directQuicRejected,
+            helperQuicPackets,
+            probePacketsQueued,
+            directAckBytes,
+            directAckUpdates,
+            directPtoCount,
+            directProbeResponses,
+            helperName,
+            helperProtocol,
+            helperServerName,
+            helperEndpoint,
+            helperRegion,
+            helperUnderlayResult,
+            helperTunnelResult,
+            warmupResult,
+            migrationResult,
+            warpExitLoc,
+            warpExitColo,
+            warpStatus,
         )
     }
 

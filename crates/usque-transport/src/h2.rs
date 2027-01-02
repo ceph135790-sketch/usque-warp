@@ -45,6 +45,7 @@ use crate::connect_ip_control::{
 use crate::network_quality::NetworkQualityTelemetry;
 use crate::packet_batch::{PacketBatch, PacketBatchResult};
 use crate::socket::{LeasedIo, SocketPrepareError, SocketProtector, noop_socket_protector};
+use crate::tcp::TcpStream;
 use crate::telemetry::{ConnectionAttemptTelemetry, ConnectionEventType};
 
 const CONNECT_URI: &str = "https://cloudflareaccess.com/";
@@ -672,6 +673,56 @@ pub(crate) async fn connect_h2_with_cancellation(
     }
     let tls = LeasedIo::new(tls, egress_lease);
 
+    connect_h2_on_io(tls, attempt, cancellation).await
+}
+
+/// Opens a temporary Cloudflare HTTP/2 CONNECT-IP carrier over a TCP stream
+/// already routed through an Exit Region helper. The stream may be established
+/// by a VPN underlay, HTTP CONNECT, or SOCKS5 CONNECT. It carries packets for
+/// the existing HTTP/3 QUIC session; it does not create the main WARP session.
+pub(crate) async fn connect_h2_over_helper(
+    endpoint: SocketAddr,
+    sni: &str,
+    identity: &MasqueTlsIdentity,
+    tcp: TcpStream,
+    cancellation: &CancellationToken,
+) -> Result<H2Tunnel, TransportError> {
+    let (connector, pin_state) = tls_connector(identity)?;
+    let mut config = connector.configure()?.verify_hostname(false);
+    crate::tls_fingerprint::configure_h2_connection(&mut config, identity.tls_fingerprint)?;
+    let tls_result = tokio::select! {
+        biased;
+        _ = cancellation.cancelled() => return Err(TransportError::TunnelClosed),
+        result = timeout(CONNECT_TIMEOUT, tokio_boring::connect(config, sni, tcp)) => result,
+    };
+    let tls = match tls_result {
+        Ok(Ok(stream)) => stream,
+        Ok(Err(error)) => {
+            if pin_state.checked.load(Ordering::SeqCst) && !pin_state.matched.load(Ordering::SeqCst)
+            {
+                return Err(TransportError::EndpointPinMismatch);
+            }
+            return Err(TransportError::TlsHandshake(error.to_string()));
+        }
+        Err(_) => return Err(TransportError::EndpointTimeout(endpoint)),
+    };
+    pin_state.verify_handshake(None)?;
+    if let Some(protocol) = tls.ssl().selected_alpn_protocol()
+        && protocol != b"h2"
+    {
+        return Err(TransportError::AlpnMismatch);
+    }
+    connect_h2_on_io(tls, None, cancellation).await
+}
+
+async fn connect_h2_on_io<T>(
+    tls: T,
+    attempt: Option<&ConnectionAttemptTelemetry>,
+    cancellation: &CancellationToken,
+) -> Result<H2Tunnel, TransportError>
+where
+    T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     let quality = attempt
         .map(ConnectionAttemptTelemetry::quality)
         .unwrap_or_default();
@@ -1248,6 +1299,15 @@ pub(crate) fn configure_client_identity_and_pin(
     builder.set_private_key(&private_key)?;
     builder.check_private_key()?;
 
+    Ok(configure_endpoint_pin(builder, identity))
+}
+
+/// Installs only the pinned Cloudflare endpoint verifier. The direct warm-up
+/// uses this without presenting the WARP client certificate or opening CONNECT-IP.
+pub(crate) fn configure_endpoint_pin(
+    builder: &mut SslContextBuilder,
+    identity: &MasqueTlsIdentity,
+) -> Arc<PinState> {
     let endpoint_pin = identity.endpoint_pin.clone();
     let pin_state = Arc::new(PinState {
         require_pq: identity.tls_fingerprint.require_pq(),
@@ -1276,8 +1336,7 @@ pub(crate) fn configure_client_identity_and_pin(
             Err(SslVerifyError::Invalid(SslAlert::BAD_CERTIFICATE))
         }
     });
-
-    Ok(pin_state)
+    pin_state
 }
 
 fn self_signed_certificate(private_key: &PKey<Private>) -> Result<X509, ErrorStack> {
@@ -1713,7 +1772,22 @@ impl TransportError {
         }
 
         let (code, stage) = match self {
-            Self::ExitRegion(_) => (Code::ConfigurationInvalid, Stage::TunnelStartup),
+            Self::ExitRegion(reason) => match reason {
+                crate::exit_region::RegionError::DirectoryUnavailable
+                | crate::exit_region::RegionError::HelperUnavailable
+                | crate::exit_region::RegionError::Timeout => {
+                    (Code::PacketReceiveFailed, Stage::PacketReceive)
+                }
+                crate::exit_region::RegionError::Cleanup => {
+                    (Code::PlatformRecoveryPending, Stage::PlatformRecovery)
+                }
+                crate::exit_region::RegionError::HelperRejected
+                | crate::exit_region::RegionError::MissingHelper
+                | crate::exit_region::RegionError::NoNodes
+                | crate::exit_region::RegionError::WrongCountry => {
+                    (Code::ConfigurationInvalid, Stage::TunnelStartup)
+                }
+            },
             Self::VpnGate(reason) => {
                 use usque_core::vpngate::GateFailure;
                 if let GateFailure::Proton(failure) = reason {
@@ -1841,6 +1915,13 @@ impl TransportError {
         let mut failure = TransportFailure::new(code, stage);
         if let Self::ExitRegion(reason) = self {
             failure = failure.with_sanitized_detail(reason.to_string());
+            failure.retryable = matches!(
+                reason,
+                crate::exit_region::RegionError::DirectoryUnavailable
+                    | crate::exit_region::RegionError::HelperUnavailable
+                    | crate::exit_region::RegionError::Timeout
+            );
+            failure.fallback_allowed = false;
         }
         failure.transport = transport;
         failure.address_family = family;
@@ -1875,6 +1956,37 @@ mod tests {
     use crate::socket::{DirectEgressLease, SocketHandle};
     use std::sync::atomic::{AtomicU64, AtomicUsize};
     use usque_core::MasqueKeyPair;
+
+    #[test]
+    fn exit_region_transport_failures_are_not_misreported_as_invalid_configuration() {
+        use crate::exit_region::RegionError;
+        use usque_core::{TransportFailureCode as Code, TransportStage as Stage};
+
+        for reason in [
+            RegionError::DirectoryUnavailable,
+            RegionError::HelperUnavailable,
+            RegionError::Timeout,
+        ] {
+            let detail = reason.to_string();
+            let failure = TransportError::ExitRegion(reason).failure(Some(Transport::Http3), None);
+            assert_eq!(failure.code, Code::PacketReceiveFailed, "{detail}");
+            assert_eq!(failure.stage, Stage::PacketReceive, "{detail}");
+            assert!(failure.retryable, "{detail}");
+            assert!(!failure.fallback_allowed, "{detail}");
+            assert_eq!(failure.transport, Some(Transport::Http3));
+            assert_eq!(failure.sanitized_detail.as_deref(), Some(detail.as_str()));
+        }
+
+        let cleanup = TransportError::ExitRegion(RegionError::Cleanup).failure(None, None);
+        assert_eq!(cleanup.code, Code::PlatformRecoveryPending);
+        assert_eq!(cleanup.stage, Stage::PlatformRecovery);
+        assert!(!cleanup.retryable && !cleanup.fallback_allowed);
+
+        let invalid = TransportError::ExitRegion(RegionError::MissingHelper).failure(None, None);
+        assert_eq!(invalid.code, Code::ConfigurationInvalid);
+        assert_eq!(invalid.stage, Stage::TunnelStartup);
+        assert!(!invalid.retryable);
+    }
 
     #[test]
     fn pending_chain_cleanup_is_terminal_and_does_not_blame_the_profile() {

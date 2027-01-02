@@ -49,7 +49,11 @@ fn helper_needs_both_an_assigned_family_and_a_matching_wireguard_route() {
     let v4 = SocketAddr::from((Ipv4Addr::LOCALHOST, 443));
     let v6 = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 443));
     let mut prepared = profile();
-    let restricted = relay::Setup::new(Helper::tunnel(network.clone(), &prepared), true);
+    let restricted = relay::Setup::new(
+        Helper::tunnel(network.clone(), &prepared),
+        true,
+        crate::socket::noop_socket_protector(),
+    );
     assert!(restricted.permits(v4));
     assert!(!restricted.permits(SocketAddr::from(([127, 0, 0, 2], 443))));
 
@@ -58,7 +62,11 @@ fn helper_needs_both_an_assigned_family_and_a_matching_wireguard_route() {
         unreachable!()
     };
     wg.allowed_ips = vec!["0.0.0.0/0".parse().unwrap(), "::/0".parse().unwrap()];
-    let both = relay::Setup::new(Helper::tunnel(network, &prepared), false);
+    let both = relay::Setup::new(
+        Helper::tunnel(network, &prepared),
+        false,
+        crate::socket::noop_socket_protector(),
+    );
     assert!(both.permits(v4));
     assert!(!both.permits(v6));
     health.send_modify(|state| {

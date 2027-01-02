@@ -1141,12 +1141,6 @@ impl InternalUdp {
         Self::Stack(Box::new(StackUdp::new(socket, remote, parent, fragments)))
     }
 
-    pub(crate) async fn shutdown(&mut self) {
-        if let Self::Stack(udp) = self {
-            udp.shutdown().await;
-        }
-    }
-
     #[cfg(any(test, feature = "wireguard"))]
     pub(crate) async fn send(&self, packet: &[u8]) -> Result<(), DialError> {
         if packet.len() > crate::chain_udp::MAX_PAYLOAD {
@@ -1256,13 +1250,6 @@ impl StackUdp {
             readers,
         }
     }
-    pub(crate) async fn shutdown(&mut self) {
-        self.cancellation.cancel();
-        for reader in self.readers.drain(..) {
-            let _ = reader.await;
-        }
-    }
-
     /// Submit only packets which are ready now. Private IPv6 fragments use
     /// their raw socket in sequence, never crossing a normal UDP submission.
     pub(crate) async fn send_batch(

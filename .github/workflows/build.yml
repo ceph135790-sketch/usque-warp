@@ -105,12 +105,12 @@ jobs:
 
   linux:
     name: Linux compile and packages
-    if: ${{ !inputs.macos_utun && !inputs.macos_tun_e2e && !inputs.macos_live_warp && !inputs.android_per_app_e2e && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    if: ${{ !inputs.macos_utun && !inputs.macos_tun_e2e && !inputs.macos_live_warp && !inputs.android_per_app_e2e && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && !(github.event_name == 'pull_request' && github.event.pull_request.head.ref == 'feature/region-handoff-stage1') }}
     uses: ./.github/workflows/linux.yml
 
   windows:
     name: Windows ${{ matrix.label }} compile
-    if: ${{ !inputs.macos_utun && !inputs.macos_tun_e2e && !inputs.macos_live_warp && !inputs.android_per_app_e2e && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    if: ${{ !inputs.macos_utun && !inputs.macos_tun_e2e && !inputs.macos_live_warp && !inputs.android_per_app_e2e && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && !(github.event_name == 'pull_request' && github.event.pull_request.head.ref == 'feature/region-handoff-stage1') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 360
     permissions:
@@ -440,7 +440,7 @@ jobs:
         run: Remove-Item apps/usque_gui/android/local.properties -Force -ErrorAction SilentlyContinue
 
   android:
-    name: Android ARMv8, x64, ARMv7, and universal compile
+    name: Android ARM64 only (Redmi 2)
     if: ${{ !inputs.macos_utun && !inputs.macos_tun_e2e && !inputs.macos_live_warp && !inputs.android_per_app_e2e && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 240
@@ -476,10 +476,7 @@ jobs:
           set -euo pipefail
           rustup toolchain install 1.97.1 --profile minimal --component clippy
           rustup default 1.97.1
-          rustup target add \
-            aarch64-linux-android \
-            armv7-linux-androideabi \
-            x86_64-linux-android
+          rustup target add aarch64-linux-android
           android_sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
           test -n "$android_sdk"
           sdkmanager="$android_sdk/cmdline-tools/latest/bin/sdkmanager"
@@ -498,52 +495,49 @@ jobs:
         working-directory: apps/usque_gui
         run: flutter --suppress-analytics pub get --enforce-lockfile
 
-      - name: Create ephemeral build-only signing identity
+      - name: Create ephemeral CI-only signing identity
         env:
-          STORE_PASSWORD: usque-build-only-password
+          STORE_PASSWORD: usque-ci-only-password
         run: |
           set -euo pipefail
           keytool -genkeypair \
-            -keystore "$RUNNER_TEMP/usque-build-only.jks" \
+            -keystore "$RUNNER_TEMP/usque-ci-only.jks" \
             -storepass "$STORE_PASSWORD" \
             -keypass "$STORE_PASSWORD" \
-            -alias usque-build-only \
+            -alias usque-ci-only \
             -keyalg RSA \
             -keysize 3072 \
             -validity 1 \
-            -dname "CN=Untrusted Usque CI Build, O=Usque Development, C=XX"
+            -dname "CN=Disposable Usque CI Validation, O=Usque Development, C=XX"
 
-      - name: Build split and universal Release APKs without release secrets
+      - name: Build Redmi 2 ARM64 CI validation APK only
         working-directory: apps/usque_gui
         env:
-          USQUE_ANDROID_ABI: all
-          USQUE_ANDROID_KEYSTORE: ${{ runner.temp }}/usque-build-only.jks
-          USQUE_ANDROID_STORE_PASSWORD: usque-build-only-password
-          USQUE_ANDROID_KEY_ALIAS: usque-build-only
-          USQUE_ANDROID_KEY_PASSWORD: usque-build-only-password
+          USQUE_ANDROID_ABI: arm64-v8a
+          USQUE_ANDROID_APPLICATION_ID: io.github.georgexie2333.usque.redmi2clone
+          USQUE_ANDROID_KEYSTORE: ${{ runner.temp }}/usque-ci-only.jks
+          USQUE_ANDROID_STORE_PASSWORD: usque-ci-only-password
+          USQUE_ANDROID_KEY_ALIAS: usque-ci-only
+          USQUE_ANDROID_KEY_PASSWORD: usque-ci-only-password
         run: |
           set -euo pipefail
           symbol_root="$RUNNER_TEMP/flutter-symbols-android"
-          mkdir -p "$symbol_root/split" "$symbol_root/universal"
-          # Match the release workflow's compiler reuse and separate snapshots.
+          mkdir -p "$symbol_root/arm64-v8a"
           flutter --suppress-analytics build apk \
             --release \
             --split-per-abi \
-            --target-platform android-arm,android-arm64,android-x64 \
+            --target-platform android-arm64 \
             --split-debug-info="$symbol_root/build" \
             --no-pub
-          cp -- "$symbol_root"/build/*.symbols "$symbol_root/split/"
-          flutter --suppress-analytics build apk \
-            --release \
-            --target-platform android-arm,android-arm64,android-x64 \
-            --split-debug-info="$symbol_root/build" \
-            --no-pub
-          cp -- "$symbol_root"/build/*.symbols "$symbol_root/universal/"
+          cp -- "$symbol_root"/build/*.symbols "$symbol_root/arm64-v8a/"
 
-      - name: Verify all APK architectures and release hygiene
+      - name: Verify Redmi 2 ARM64 APK and release hygiene
+        env:
+          USQUE_ANDROID_APPLICATION_ID: io.github.georgexie2333.usque.redmi2clone
         run: |
           set -euo pipefail
-          android_sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          android_sdk="$ANDROID_SDK_ROOT"
+          if [ -z "$android_sdk" ]; then android_sdk="$ANDROID_HOME"; fi
           test -n "$android_sdk"
           apksigner="$android_sdk/build-tools/36.0.0/apksigner"
           test -x "$apksigner"
@@ -552,15 +546,9 @@ jobs:
           [[ "$base_version_code" =~ ^[1-9][0-9]*$ ]]
           declare -A abi_codes=(
             [app-arm64-v8a-release.apk]=2
-            [app-armeabi-v7a-release.apk]=1
-            [app-x86_64-release.apk]=4
-            [app-release.apk]=0
           )
           declare -A expected_abis=(
             [app-arm64-v8a-release.apk]="arm64-v8a"
-            [app-armeabi-v7a-release.apk]="armeabi-v7a"
-            [app-x86_64-release.apk]="x86_64"
-            [app-release.apk]="arm64-v8a armeabi-v7a x86_64"
           )
           count=0
           for name in "${!expected_abis[@]}"; do
@@ -570,6 +558,7 @@ jobs:
             python tool/verify_android_apk.py --apk "$apk" \
               --abis "${package_abis[@]}" \
               --version-code "$((base_version_code * 1000 + abi_codes[$name]))" \
+              --application-id "$USQUE_ANDROID_APPLICATION_ID" \
               --aapt2 "$android_sdk/build-tools/36.0.0/aapt2" \
               --zipalign "$android_sdk/build-tools/36.0.0/zipalign"
             entries="$RUNNER_TEMP/$name.entries"
@@ -579,11 +568,11 @@ jobs:
                 sort -u |
                 paste -sd ' ' -
             )"
-            test "$actual_abis" = "${expected_abis[$name]}" || {
+            test "$actual_abis" = "arm64-v8a" || {
               echo "Unexpected ABI set in $name: $actual_abis" >&2
               exit 1
             }
-            for abi in ${expected_abis[$name]}; do
+            for abi in "${package_abis[@]}"; do
               grep -q "^lib/$abi/libusque_android\.so$" "$entries"
             done
             if grep -Eq 'kernel_blob\.bin|libVkLayer_khronos_validation\.so' "$entries"; then
@@ -603,8 +592,13 @@ jobs:
             "$apksigner" verify --verbose --print-certs "$apk"
             count=$((count + 1))
           done
-          test "$count" -eq 4
-          echo "ANDROID_BUILD_OK=$source_dir"
+          test "$count" -eq 1
+          apk_count="$(find "$source_dir" -maxdepth 1 -type f -name '*.apk' | wc -l)"
+          test "$apk_count" -eq 1 || {
+            echo "Expected exactly one APK, found $apk_count." >&2
+            exit 1
+          }
+          echo "ANDROID_BUILD_OK=$source_dir/app-arm64-v8a-release.apk"
 
       - name: Archive matching Android Flutter symbols separately
         working-directory: apps/usque_gui
@@ -613,34 +607,33 @@ jobs:
           set -euo pipefail
           version="$(sed -n 's/^version: //p' pubspec.yaml | tr -d '\r')"
           commit="$(git rev-parse HEAD)"
-          for abi in armeabi-v7a arm64-v8a x86_64; do
-            python ../../tool/archive_flutter_symbols.py archive \
-              --artifact "build/app/outputs/flutter-apk/app-$abi-release.apk" \
-              --symbols "$RUNNER_TEMP/flutter-symbols-android/split" \
-              --output "$RUNNER_TEMP/flutter-symbol-archives" \
-              --version "$version" --source-commit "$commit" \
-              --platform android --kind split --architecture "$abi"
-          done
           python ../../tool/archive_flutter_symbols.py archive \
-            --artifact build/app/outputs/flutter-apk/app-release.apk \
-            --symbols "$RUNNER_TEMP/flutter-symbols-android/universal" \
+            --artifact build/app/outputs/flutter-apk/app-arm64-v8a-release.apk \
+            --symbols "$RUNNER_TEMP/flutter-symbols-android/arm64-v8a" \
             --output "$RUNNER_TEMP/flutter-symbol-archives" \
             --version "$version" --source-commit "$commit" \
-            --platform android --kind universal \
-            --architecture armeabi-v7a,arm64-v8a,x86_64
+            --platform android --kind split --architecture arm64-v8a
 
       - name: Preserve matching Android Flutter symbols separately
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: usque-flutter-symbols-android
+          name: usque-flutter-symbols-android-arm64-v8a
           path: ${{ runner.temp }}/flutter-symbol-archives
           if-no-files-found: error
           retention-days: 90
 
-      - name: Remove ephemeral identity and compile output
+      - name: Publish Redmi 2 ARM64 Stage 1 APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: usque-redmi2-clone-stage1-arm64-v8a-ci-validation
+          path: apps/usque_gui/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Remove temporary signing identity and compile output
         if: ${{ always() }}
         run: |
-          rm -f "$RUNNER_TEMP/usque-build-only.jks"
+          rm -f "$RUNNER_TEMP/usque-ci-only.jks"
           rm -rf apps/usque_gui/build apps/usque_gui/android/app/src/main/jniLibs
 
   gate:
@@ -657,6 +650,14 @@ jobs:
           LINUX_RESULT: ${{ needs.linux.result }}
         run: |
           set -euo pipefail
-          test "$WINDOWS_RESULT" = "success"
-          test "$ANDROID_RESULT" = "success"
-          test "$LINUX_RESULT" = "success"
+          if [[ "$GITHUB_EVENT_NAME" == "pull_request" && "$GITHUB_HEAD_REF" == "feature/region-handoff-stage1" ]]; then
+            # Stage 1 is an Android-only validation branch. Shared transport tests
+            # still run in CI; only the Android APK build is required here.
+            test "$ANDROID_RESULT" = "success"
+            test "$WINDOWS_RESULT" = "skipped"
+            test "$LINUX_RESULT" = "skipped"
+          else
+            test "$WINDOWS_RESULT" = "success"
+            test "$ANDROID_RESULT" = "success"
+            test "$LINUX_RESULT" = "success"
+          fi

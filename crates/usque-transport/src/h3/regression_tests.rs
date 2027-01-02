@@ -466,6 +466,10 @@ async fn full_actor_wakes_immediately_on_returned_receive_capacity() {
         PmtuPathKey::new(client_address, peer_address),
         None,
         None,
+        None,
+        None,
+        Ipv4Addr::UNSPECIFIED,
+        Ipv6Addr::UNSPECIFIED,
         CancellationToken::new(),
     )));
     let (commands_tx, commands_rx) = mpsc::channel(1);
@@ -519,6 +523,64 @@ async fn full_actor_wakes_immediately_on_returned_receive_capacity() {
             .unwrap()
             .is_ok()
     );
+}
+
+#[test]
+fn exit_region_handoff_requires_multiple_direct_round_trips_and_ack_progress() {
+    let now = Instant::now();
+    let mut handoff = RegionHandoff::default();
+    handoff.start(now, 0);
+    handoff.direct_quic_packets = REGION_HANDOFF_MIN_DIRECT_QUIC_PACKETS;
+    handoff.direct_probe_responses = REGION_HANDOFF_MIN_DIRECT_PROBE_RESPONSES;
+    handoff.direct_ack_bytes = REGION_HANDOFF_MIN_DIRECT_ACK_BYTES;
+    handoff.direct_ack_updates = REGION_HANDOFF_MIN_DIRECT_ACK_UPDATES;
+
+    handoff.record_direct_ack_progress(16, now + Duration::from_secs(1));
+    handoff.observe_direct_path(0, now + Duration::from_secs(1));
+    assert!(!handoff.is_stable(now + Duration::from_secs(1)));
+
+    for second in 2..=31 {
+        let tick = now + Duration::from_secs(second);
+        handoff.record_direct_ack_progress(16, tick);
+        handoff.observe_direct_path(0, tick);
+    }
+    assert!(handoff.is_stable(now + Duration::from_secs(31)));
+}
+
+#[test]
+fn exit_region_handoff_stability_resets_on_pto_growth_or_stale_ack() {
+    let now = Instant::now();
+    let mut handoff = RegionHandoff::default();
+    handoff.start(now, 4);
+    handoff.direct_quic_packets = REGION_HANDOFF_MIN_DIRECT_QUIC_PACKETS;
+    handoff.direct_probe_responses = REGION_HANDOFF_MIN_DIRECT_PROBE_RESPONSES;
+    handoff.direct_ack_bytes = REGION_HANDOFF_MIN_DIRECT_ACK_BYTES;
+    handoff.direct_ack_updates = REGION_HANDOFF_MIN_DIRECT_ACK_UPDATES;
+
+    handoff.record_direct_ack_progress(16, now);
+    handoff.observe_direct_path(4, now);
+    assert_eq!(handoff.stability_started_at, Some(now));
+
+    let pto_growth = now + Duration::from_secs(1);
+    handoff.record_direct_ack_progress(16, pto_growth);
+    handoff.observe_direct_path(5, pto_growth);
+    assert_eq!(handoff.stability_started_at, Some(pto_growth));
+    assert_eq!(handoff.stability_samples, 1);
+
+    let too_many_ptos = now + Duration::from_secs(2);
+    handoff.record_direct_ack_progress(16, too_many_ptos);
+    handoff.observe_direct_path(7, too_many_ptos);
+    assert_eq!(handoff.stability_started_at, None);
+
+    let stable_again = now + Duration::from_secs(3);
+    handoff.record_direct_ack_progress(16, stable_again);
+    handoff.observe_direct_path(5, stable_again);
+    assert_eq!(handoff.stability_started_at, Some(stable_again));
+
+    let stale = stable_again + REGION_HANDOFF_ACK_FRESHNESS + Duration::from_millis(1);
+    handoff.observe_direct_path(5, stale);
+    assert_eq!(handoff.stability_started_at, None);
+    assert!(!handoff.is_stable(stale));
 }
 
 #[test]

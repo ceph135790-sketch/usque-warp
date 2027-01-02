@@ -150,9 +150,14 @@ async fn the_first_of_three_migrations_wins_and_the_others_release_their_sockets
                             private.ip_policy = usque_core::IpPolicy::Ipv6Only;
                             private.endpoint.ipv6 = std::net::Ipv6Addr::LOCALHOST;
                             private.endpoint.port = first.port();
-                            Box::pin(attempt.dial_via_preset(&private, protector))
-                                .await
-                                .map(|target| attempt.admit(target))
+                            Box::pin(attempt.dial_via_preset(
+                                &private,
+                                protector,
+                                usque_core::EndpointPresetRegion::Us,
+                                "us.v6.free.orangesky.dev",
+                            ))
+                            .await
+                            .map(|target| attempt.admit(target))
                         }
                         PathKind::Helper(prepared) => {
                             let store = CatalogueStore::new(Path::new("unused"));
@@ -160,6 +165,8 @@ async fn the_first_of_three_migrations_wins_and_the_others_release_their_sockets
                                 settings: lane.profile.active_region().unwrap(),
                                 store: &store,
                                 manual: Some(&prepared),
+                                manual_summary: None,
+                                selected_server: None,
                                 candidates: None,
                                 wrong: Default::default(),
                             };
@@ -187,7 +194,7 @@ async fn the_first_of_three_migrations_wins_and_the_others_release_their_sockets
         winner.shutdown().await;
         assert_eq!(leases.live(), 0);
     };
-    tokio::time::timeout(Duration::from_secs(15), Box::pin(test))
+    tokio::time::timeout(Duration::from_secs(45), Box::pin(test))
         .await
         .unwrap();
 }

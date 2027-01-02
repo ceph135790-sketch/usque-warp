@@ -28,6 +28,8 @@ pub struct Trace<'a> {
     pub ip: IpAddr,
     /// ISO 3166-1 alpha-2. Missing when Cloudflare does not know it.
     pub country: Option<&'a str>,
+    /// Cloudflare point of presence, e.g. NRT.
+    pub colo: Option<&'a str>,
     /// The request arrived through WARP.
     pub warp: bool,
 }
@@ -48,6 +50,12 @@ impl<'a> Trace<'a> {
                 *country != "XX"
                     && country.len() == 2
                     && country.bytes().all(|b| b.is_ascii_uppercase())
+            }),
+            colo: field("colo=").filter(|colo| {
+                (3..=4).contains(&colo.len())
+                    && colo
+                        .bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
             }),
             warp: matches!(field("warp="), Some("on" | "plus")),
         })
@@ -74,6 +82,10 @@ impl ExitInfo {
 pub struct GeoLocation {
     pub ip: IpAddr,
     pub country_code: String,
+    #[serde(default)]
+    pub colo: Option<String>,
+    #[serde(default)]
+    pub warp: bool,
 }
 
 /// Looks up the exit of each enabled address family. Do not query a disabled
@@ -131,6 +143,8 @@ fn located(body: &[u8], family: AddressFamily) -> Option<(IpAddr, Option<GeoLoca
     let location = trace.country.map(|country| GeoLocation {
         ip: trace.ip,
         country_code: country.to_owned(),
+        colo: trace.colo.map(str::to_owned),
+        warp: trace.warp,
     });
     Some((trace.ip, location))
 }
@@ -161,13 +175,19 @@ mod tests {
     fn trace_reads_each_field_once_and_only_accepts_public_addresses() {
         let trace = Trace::parse(V4).unwrap();
         assert_eq!((trace.country, trace.warp), (Some("JP"), false));
-        assert!(Trace::parse(V6).unwrap().warp);
+        assert_eq!(trace.colo, Some("NRT"));
+        let ipv6_trace = Trace::parse(V6).unwrap();
+        assert!(ipv6_trace.warp);
+        assert_eq!(ipv6_trace.colo, None);
         for unknown in [
             "loc=XX",
             "loc=jp",
             "loc=Japan",
             "other=JP",
             "loc=JP\nloc=US",
+            "colo=nrt",
+            "colo=ABCD5",
+            "colo=NRT\ncolo=AMS",
         ] {
             let body = format!("ip=1.0.0.7\n{unknown}\nwarp=plus\n");
             let trace = Trace::parse(body.as_bytes()).unwrap();
@@ -203,7 +223,13 @@ mod tests {
         .unwrap();
         assert_eq!((calls.get(), started.elapsed()), (2, Duration::ZERO));
         assert_eq!(exit.ipv4_location.as_ref().unwrap().country_code, "JP");
+        assert_eq!(
+            exit.ipv4_location.as_ref().unwrap().colo.as_deref(),
+            Some("NRT")
+        );
+        assert!(!exit.ipv4_location.as_ref().unwrap().warp);
         assert_eq!(exit.ipv6_location.as_ref().unwrap().country_code, "SG");
+        assert!(exit.ipv6_location.as_ref().unwrap().warp);
         assert_eq!(exit.primary_location(), exit.ipv4_location.as_ref());
         assert_eq!(exit.ipv4_location.unwrap().ip, exit.ipv4.unwrap());
     }

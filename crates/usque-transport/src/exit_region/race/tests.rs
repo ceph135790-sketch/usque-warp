@@ -100,7 +100,17 @@ async fn one_deadline_and_five_candidates_even_with_replacements() {
             result,
             Err(TransportError::ExitRegion(RegionError::Timeout))
         ));
-        assert_eq!(started.load(SeqCst), if n == 1 { 3 } else { 5 });
+        // With a 120s round and 75s automatic attempt slices, the
+        // bounded replacements are 2, 4, and 5 for one, two, and three
+        // concurrent lanes respectively.
+        assert_eq!(
+            started.load(SeqCst),
+            match n {
+                1 => 2,
+                2 => 4,
+                _ => 5,
+            }
+        );
         assert!(start.elapsed() <= ROUND_LIMIT);
     }
 }

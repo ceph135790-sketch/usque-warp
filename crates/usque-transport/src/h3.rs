@@ -792,6 +792,34 @@ async fn connect_h3_application(
     }
 }
 
+fn quic_warmup_config(
+    identity: &MasqueTlsIdentity,
+    family_ceiling: usize,
+) -> Result<(quiche::Config, Arc<PinState>), TransportError> {
+    let mut tls = SslContextBuilder::new(SslMethod::tls())?;
+    // LxBox handshake_detour_warmup deliberately rehearses only the pinned
+    // TLS/QUIC path: no WARP client certificate and no CONNECT-IP credentials.
+    let pin_state = crate::h2::configure_endpoint_pin(&mut tls, identity);
+    crate::tls_fingerprint::configure_context(
+        &mut tls,
+        identity.tls_fingerprint,
+        crate::tls_fingerprint::Carrier::H3,
+        pin_state.clone(),
+        #[cfg(test)]
+        identity.fingerprint_probe.clone(),
+    )?;
+    let mut config = quiche::Config::with_boring_ssl_ctx_builder(quiche::PROTOCOL_VERSION, tls)
+        .map_err(|error| TransportError::Http3(format!("create warm-up QUIC config: {error:?}")))?;
+    config
+        .set_application_protos(quiche::h3::APPLICATION_PROTOCOL)
+        .map_err(|error| TransportError::Http3(format!("configure warm-up H3 ALPN: {error:?}")))?;
+    config.set_max_idle_timeout(MAX_IDLE_TIMEOUT_MS);
+    config.set_max_recv_udp_payload_size(family_ceiling);
+    config.set_max_send_udp_payload_size(INITIAL_SAFE_UDP_PAYLOAD);
+    config.discover_pmtu(false);
+    Ok((config, pin_state))
+}
+
 pub(crate) fn quic_config(
     identity: &MasqueTlsIdentity,
     family_ceiling: usize,
@@ -871,11 +899,9 @@ impl DirectQuicWarmup {
         local_address: SocketAddr,
         family_ceiling: usize,
     ) -> Result<Self, TransportError> {
-        let (mut config, handshake) = quic_config(identity, family_ceiling)?;
-        // Rehearsal is intentionally a small handshake only. Do not start
-        // PMTU discovery or create a second CONNECT-IP data plane.
-        config.set_max_send_udp_payload_size(INITIAL_SAFE_UDP_PAYLOAD);
-        config.discover_pmtu(false);
+        let (mut config, handshake) = quic_warmup_config(identity, family_ceiling)?;
+        // The rehearsal is a TLS-only handshake on the active Direct socket.
+        // It must not create a second CONNECT-IP data plane or present WARP auth.
         let mut connection_id = [0u8; CONNECTION_ID_LENGTH];
         boring::rand::rand_bytes(&mut connection_id)?;
         let source_connection_id = quiche::ConnectionId::from_ref(&connection_id);

@@ -1299,6 +1299,15 @@ pub(crate) fn configure_client_identity_and_pin(
     builder.set_private_key(&private_key)?;
     builder.check_private_key()?;
 
+    Ok(configure_endpoint_pin(builder, identity))
+}
+
+/// Installs only the pinned Cloudflare endpoint verifier. The direct warm-up
+/// uses this without presenting the WARP client certificate or opening CONNECT-IP.
+pub(crate) fn configure_endpoint_pin(
+    builder: &mut SslContextBuilder,
+    identity: &MasqueTlsIdentity,
+) -> Arc<PinState> {
     let endpoint_pin = identity.endpoint_pin.clone();
     let pin_state = Arc::new(PinState {
         require_pq: identity.tls_fingerprint.require_pq(),
@@ -1327,8 +1336,7 @@ pub(crate) fn configure_client_identity_and_pin(
             Err(SslVerifyError::Invalid(SslAlert::BAD_CERTIFICATE))
         }
     });
-
-    Ok(pin_state)
+    pin_state
 }
 
 fn self_signed_certificate(private_key: &PKey<Private>) -> Result<X509, ErrorStack> {

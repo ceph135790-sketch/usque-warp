@@ -461,11 +461,20 @@ internal class AndroidLogStore internal constructor(
                 "OpenVPN",
                 "SOCKS5 proxy",
                 "HTTP CONNECT proxy",
+                "Cloudflare preset underlay",
             )
         private val HELPER_PROTOCOLS =
-            setOf("wireguard", "openvpn_tcp", "openvpn_udp", "socks5_tcp_connect", "http_connect_tcp")
+            setOf(
+                "wireguard",
+                "openvpn_tcp",
+                "openvpn_udp",
+                "socks5_tcp_connect",
+                "http_connect_tcp",
+                "masque_h3_underlay",
+            )
         private val HELPER_SERVER_NAME = Regex("^[A-Za-z0-9._-]{1,253}$")
-        private val HELPER_ENDPOINT = Regex("^[A-Fa-f0-9:.\\[\\]]{1,64}:[0-9]{1,5}$")
+        private val HELPER_ENDPOINT =
+            Regex("^(?:[A-Za-z0-9.-]{1,253}|\\[[A-Fa-f0-9:.]+\\]|[A-Fa-f0-9:.]+):[0-9]{1,5}$")
         private val HELPER_REGION = Regex("^[A-Za-z0-9 .()_-]{1,80}$")
         private val HELPER_UNDERLAY_RESULTS = setOf("pending", "connected", "failed")
         private val HELPER_TUNNEL_RESULTS =

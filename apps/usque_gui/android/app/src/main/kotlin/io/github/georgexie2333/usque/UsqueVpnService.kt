@@ -484,6 +484,7 @@ class UsqueVpnService : VpnService() {
                 metadataJson.takeIf { it.length <= 8_192 }?.let {
                     runCatching { JSONObject(it) }.getOrNull()
                 }
+
             fun metadataValue(key: String): String? =
                 metadata?.optString(key)?.takeIf { it.isNotBlank() && it != "null" }
             recordLog(

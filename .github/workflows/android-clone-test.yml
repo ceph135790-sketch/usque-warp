@@ -61,10 +61,10 @@ jobs:
           set -euo pipefail
           request_file=.github/workflows/android-clone-test.request
           test -s "$request_file"
-          grep -Fxq "build-redmi2-clone-arm64" "$request_file"
-          test "$(grep -c '^request-id=' "$request_file")" -eq 1
-          request_id="$(sed -n 's/^request-id=//p' "$request_file")"
-          [[ "$request_id" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{7,63}$ ]]
+          mapfile -t request_lines < <(tr -d '\\r' < "$request_file")
+          test "${#request_lines[@]}" -eq 2
+          test "${request_lines[0]}" = "build-redmi2-clone-arm64"
+          [[ "${request_lines[1]}" =~ ^request-id=[A-Za-z0-9][A-Za-z0-9._-]{7,63}$ ]]
 
       - name: Validate persistent signing inputs
         run: |

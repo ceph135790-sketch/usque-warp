@@ -3391,20 +3391,23 @@ impl SocketProtector for AndroidSocketProtector {
             let result = (|| -> jni::errors::Result<()> {
                 let phase = environment.new_string(record.phase.as_str())?;
                 let phase = JObject::from(phase);
-                let metadata = environment.new_string(serde_json::json!({
-                    "helper_name": record.metadata.helper_name,
-                    "helper_protocol": record.metadata.helper_protocol,
-                    "helper_server_name": record.metadata.helper_server_name,
-                    "helper_endpoint": record.metadata.helper_endpoint,
-                    "helper_region": record.metadata.helper_region,
-                    "helper_underlay_result": record.metadata.helper_underlay_result,
-                    "helper_tunnel_result": record.metadata.helper_tunnel_result,
-                    "warmup_result": record.metadata.warmup_result,
-                    "migration_result": record.metadata.migration_result,
-                    "warp_exit_loc": record.metadata.warp_exit_loc,
-                    "warp_exit_colo": record.metadata.warp_exit_colo,
-                    "warp_status": record.metadata.warp_status,
-                }).to_string())?;
+                let metadata = environment.new_string(
+                    serde_json::json!({
+                        "helper_name": record.metadata.helper_name,
+                        "helper_protocol": record.metadata.helper_protocol,
+                        "helper_server_name": record.metadata.helper_server_name,
+                        "helper_endpoint": record.metadata.helper_endpoint,
+                        "helper_region": record.metadata.helper_region,
+                        "helper_underlay_result": record.metadata.helper_underlay_result,
+                        "helper_tunnel_result": record.metadata.helper_tunnel_result,
+                        "warmup_result": record.metadata.warmup_result,
+                        "migration_result": record.metadata.migration_result,
+                        "warp_exit_loc": record.metadata.warp_exit_loc,
+                        "warp_exit_colo": record.metadata.warp_exit_colo,
+                        "warp_status": record.metadata.warp_status,
+                    })
+                    .to_string(),
+                )?;
                 let metadata = JObject::from(metadata);
                 let number = |value: u64| value.min(i64::MAX as u64) as i64;
                 environment.call_method(

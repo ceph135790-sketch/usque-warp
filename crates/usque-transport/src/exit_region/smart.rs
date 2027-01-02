@@ -157,6 +157,8 @@ async fn dial(
         settings,
         store,
         manual: None,
+        manual_summary: None,
+        selected_server: None,
         candidates: None,
         wrong: wrong.clone(),
     };
@@ -192,6 +194,10 @@ async fn dial(
                 return (None, Err(TransportError::TunnelClosed));
             }
             selection.manual = Some(&prepared);
+            selection.selected_server = prepared
+                .summary
+                .as_deref()
+                .map(|summary| summary.server_summary());
             let result = Box::pin(attempt.run(&mut selection)).await;
             (next, opened_by(result, Some(server)))
         }

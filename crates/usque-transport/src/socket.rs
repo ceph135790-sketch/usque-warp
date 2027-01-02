@@ -1,6 +1,6 @@
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
 use async_trait::async_trait;
@@ -403,6 +403,10 @@ impl PreparedTcpSocket {
 /// handoff. Platforms may persist these in their native application logger.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegionHandoffLogPhase {
+    HelperSelected,
+    HelperUnderlayStarted,
+    HelperUnderlayConnected,
+    HelperUnderlayFailed,
     HelperConnectStarted,
     HelperTcpConnected,
     HelperConnectFailed,
@@ -425,12 +429,17 @@ pub enum RegionHandoffLogPhase {
     DirectProgress,
     DirectStable,
     HelperClosed,
+    WarpExitObserved,
     Failed,
 }
 
 impl RegionHandoffLogPhase {
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::HelperSelected => "helper_selected",
+            Self::HelperUnderlayStarted => "helper_underlay_started",
+            Self::HelperUnderlayConnected => "helper_underlay_connected",
+            Self::HelperUnderlayFailed => "helper_underlay_failed",
             Self::HelperConnectStarted => "helper_connect_started",
             Self::HelperTcpConnected => "helper_tcp_connected",
             Self::HelperConnectFailed => "helper_connect_failed",
@@ -453,14 +462,36 @@ impl RegionHandoffLogPhase {
             Self::DirectProgress => "direct_progress",
             Self::DirectStable => "direct_stable",
             Self::HelperClosed => "helper_closed",
+            Self::WarpExitObserved => "warp_exit_observed",
             Self::Failed => "failed",
         }
     }
 }
 
-/// Counters only: never includes endpoint addresses, DNS payloads, or identity
-/// material. All values are monotonic within one handoff attempt.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Bounded, credential-free context for one Exit Region handoff. Endpoint
+/// addresses are included deliberately for local diagnostics; credentials and
+/// arbitrary profile text are never copied here.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RegionHandoffLogMetadata {
+    pub helper_name: Option<String>,
+    pub helper_protocol: Option<String>,
+    pub helper_server_name: Option<String>,
+    pub helper_endpoint: Option<String>,
+    pub helper_region: Option<String>,
+    pub helper_underlay_result: Option<String>,
+    pub helper_tunnel_result: Option<String>,
+    pub warmup_result: Option<String>,
+    pub migration_result: Option<String>,
+    pub warp_exit_loc: Option<String>,
+    pub warp_exit_colo: Option<String>,
+    pub warp_status: Option<String>,
+}
+
+pub(crate) type SharedRegionHandoffLogMetadata =
+    Arc<Mutex<RegionHandoffLogMetadata>>;
+
+/// Structured handoff event with bounded counters and credential-free context.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegionHandoffLogRecord {
     pub phase: RegionHandoffLogPhase,
     pub elapsed_ms: u64,
@@ -474,6 +505,7 @@ pub struct RegionHandoffLogRecord {
     pub direct_ack_updates: u64,
     pub direct_pto_count: u64,
     pub direct_probe_responses: u64,
+    pub metadata: RegionHandoffLogMetadata,
 }
 
 /// Called immediately after a socket is created and before any endpoint

@@ -40,6 +40,7 @@ pub(crate) struct Setup {
     observation: Option<Arc<ManualObservation>>,
     protector: Arc<dyn SocketProtector>,
     started_at: Instant,
+    log_metadata: crate::socket::SharedRegionHandoffLogMetadata,
 }
 
 #[derive(Default)]
@@ -49,16 +50,63 @@ struct ManualObservation {
 }
 
 impl Setup {
-    pub(super) fn new(helper: Helper, manual: bool, protector: Arc<dyn SocketProtector>) -> Self {
+    pub(super) fn new(
+        helper: Helper,
+        manual: bool,
+        protector: Arc<dyn SocketProtector>,
+        started_at: Instant,
+        log_metadata: crate::socket::SharedRegionHandoffLogMetadata,
+    ) -> Self {
         Self {
             helper,
             observation: manual.then(Arc::default),
             protector,
-            started_at: Instant::now(),
+            started_at,
+            log_metadata,
+        }
+    }
+
+    fn update_log_metadata(&self, update: impl FnOnce(&mut crate::socket::RegionHandoffLogMetadata)) {
+        if let Ok(mut metadata) = self.log_metadata.lock() {
+            update(&mut metadata);
         }
     }
 
     fn record_phase(&self, phase: crate::socket::RegionHandoffLogPhase) {
+        match phase {
+            crate::socket::RegionHandoffLogPhase::HelperConnectStarted => {
+                self.update_log_metadata(|metadata| {
+                    metadata.helper_tunnel_result = Some("connecting".to_owned());
+                });
+            }
+            crate::socket::RegionHandoffLogPhase::HelperTcpConnected => {
+                self.update_log_metadata(|metadata| {
+                    metadata.helper_tunnel_result = Some("tcp_connected".to_owned());
+                });
+            }
+            crate::socket::RegionHandoffLogPhase::HelperH2Started => {
+                self.update_log_metadata(|metadata| {
+                    metadata.helper_tunnel_result = Some("h2_connecting".to_owned());
+                });
+            }
+            crate::socket::RegionHandoffLogPhase::HelperH2Accepted => {
+                self.update_log_metadata(|metadata| {
+                    metadata.helper_tunnel_result = Some("connected".to_owned());
+                });
+            }
+            crate::socket::RegionHandoffLogPhase::HelperH2Failed
+            | crate::socket::RegionHandoffLogPhase::HelperConnectFailed => {
+                self.update_log_metadata(|metadata| {
+                    metadata.helper_tunnel_result = Some("failed".to_owned());
+                });
+            }
+            _ => {}
+        }
+        let metadata = self
+            .log_metadata
+            .lock()
+            .map(|metadata| metadata.clone())
+            .unwrap_or_default();
         self.protector
             .record_region_handoff(crate::socket::RegionHandoffLogRecord {
                 phase,
@@ -73,6 +121,7 @@ impl Setup {
                 direct_ack_updates: 0,
                 direct_pto_count: 0,
                 direct_probe_responses: 0,
+                metadata,
             });
     }
 
@@ -98,6 +147,10 @@ impl Setup {
         .ok()
         .flatten()
         .unwrap_or_default();
+        if !country.is_empty() {
+            let country = country.clone();
+            self.update_log_metadata(|metadata| metadata.helper_region = Some(country));
+        }
         self.record_phase(if country.is_empty() {
             crate::socket::RegionHandoffLogPhase::HelperGeoProbeFailed
         } else {
@@ -199,6 +252,7 @@ impl Setup {
                 observation: self.observation.clone(),
                 direct_started: CancellationToken::new(),
                 switched: CancellationToken::new(),
+                log_metadata: Arc::clone(&self.log_metadata),
             }))
         };
         let result = tokio::select! {
@@ -436,6 +490,7 @@ pub(crate) struct Relay {
     pub(crate) peer: SocketAddr,
     channel: RwLock<Option<Channel>>,
     observation: Option<Arc<ManualObservation>>,
+    log_metadata: crate::socket::SharedRegionHandoffLogMetadata,
     /// Cancelled when main-session QUIC packets begin using the real socket.
     /// The helper receive path deliberately remains alive until validation.
     direct_started: CancellationToken,
@@ -443,6 +498,12 @@ pub(crate) struct Relay {
 }
 
 impl Relay {
+    pub(crate) fn log_metadata_handle(
+        &self,
+    ) -> crate::socket::SharedRegionHandoffLogMetadata {
+        Arc::clone(&self.log_metadata)
+    }
+
     pub(crate) fn switched(&self) -> bool {
         self.switched.is_cancelled()
     }

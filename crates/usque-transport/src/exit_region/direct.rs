@@ -129,7 +129,10 @@ pub(super) fn helper_endpoints(prepared: &PreparedProfile) -> Result<Vec<Endpoin
         }
         Some(ValidatedProfile::WireGuard(p)) => vec![p.endpoint.clone()],
         Some(ValidatedProfile::Proxy(p))
-            if matches!(p.protocol, ChainProtocol::Socks5 | ChainProtocol::HttpConnect) =>
+            if matches!(
+                p.protocol,
+                ChainProtocol::Socks5 | ChainProtocol::HttpConnect
+            ) =>
         {
             vec![p.endpoint.clone()]
         }

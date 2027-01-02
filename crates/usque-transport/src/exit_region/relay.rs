@@ -49,11 +49,7 @@ struct ManualObservation {
 }
 
 impl Setup {
-    pub(super) fn new(
-        helper: Helper,
-        manual: bool,
-        protector: Arc<dyn SocketProtector>,
-    ) -> Self {
+    pub(super) fn new(helper: Helper, manual: bool, protector: Arc<dyn SocketProtector>) -> Self {
         Self {
             helper,
             observation: manual.then(Arc::default),
@@ -66,11 +62,7 @@ impl Setup {
         self.protector
             .record_region_handoff(crate::socket::RegionHandoffLogRecord {
                 phase,
-                elapsed_ms: self
-                    .started_at
-                    .elapsed()
-                    .as_millis()
-                    .min(u64::MAX as u128) as u64,
+                elapsed_ms: self.started_at.elapsed().as_millis().min(u64::MAX as u128) as u64,
                 timeout_ms: 12_000,
                 direct_udp_datagrams: 0,
                 direct_quic_packets: 0,

@@ -301,11 +301,13 @@ internal class AndroidLogStore internal constructor(
                 is Command.Clear -> {
                     val cleared =
                         runCatching {
-                            val jsonCleared = withDirectoryLock(directory) {
-                                logFiles(directory).all { !it.exists() || it.delete() }
-                            }
-                            val textCleared = textDirectory?.let { target ->
-                                withDirectoryLock(target) {
+                            val jsonCleared =
+                                withDirectoryLock(directory) {
+                                    logFiles(directory).all { !it.exists() || it.delete() }
+                                }
+                            val textCleared =
+                                textDirectory?.let { target ->
+                                    withDirectoryLock(target) {
                                     val active = textLogFile(target)
                                     !active.exists() || active.delete()
                                 }

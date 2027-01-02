@@ -341,7 +341,9 @@ internal class AndroidLogStore internal constructor(
         val level = source.getString("level")
         val event = source.getString("event")
         val details =
-            source.keys().asSequence()
+            source
+                .keys()
+                .asSequence()
                 .filter { it !in setOf("timestamp", "level", "event") }
                 .sorted()
                 .map { key -> "$key=${source.get(key)}" }

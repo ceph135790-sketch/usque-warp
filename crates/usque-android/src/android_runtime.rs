@@ -828,33 +828,31 @@ fn spawn_exit_probe(context: &GateContext, tunnel: &DataPlaneRuntime, profile: &
                         )
                         .is_ok()
                 {
-                    region_logger.record_region_handoff(
-                            usque_transport::RegionHandoffLogRecord {
-                                phase: usque_transport::RegionHandoffLogPhase::WarpExitObserved,
-                                elapsed_ms: 0,
-                                timeout_ms: 30_000,
-                                direct_udp_datagrams: 0,
-                                direct_quic_packets: 0,
-                                direct_quic_rejected: 0,
-                                helper_quic_packets: 0,
-                                probe_packets_queued: 0,
-                                direct_ack_bytes: 0,
-                                direct_ack_updates: 0,
-                                direct_pto_count: 0,
-                                direct_probe_responses: 0,
-                                metadata: usque_transport::RegionHandoffLogMetadata {
-                                    migration_result: Some("success".to_owned()),
-                                    warp_exit_loc: Some(location.country_code.clone()),
-                                    warp_exit_colo: location.colo.clone(),
-                                    warp_status: Some(if location.warp {
-                                        "on".to_owned()
-                                    } else {
-                                        "off".to_owned()
-                                    }),
-                                    ..Default::default()
-                                },
-                            },
-                        );
+                    region_logger.record_region_handoff(usque_transport::RegionHandoffLogRecord {
+                        phase: usque_transport::RegionHandoffLogPhase::WarpExitObserved,
+                        elapsed_ms: 0,
+                        timeout_ms: 30_000,
+                        direct_udp_datagrams: 0,
+                        direct_quic_packets: 0,
+                        direct_quic_rejected: 0,
+                        helper_quic_packets: 0,
+                        probe_packets_queued: 0,
+                        direct_ack_bytes: 0,
+                        direct_ack_updates: 0,
+                        direct_pto_count: 0,
+                        direct_probe_responses: 0,
+                        metadata: usque_transport::RegionHandoffLogMetadata {
+                            migration_result: Some("success".to_owned()),
+                            warp_exit_loc: Some(location.country_code.clone()),
+                            warp_exit_colo: location.colo.clone(),
+                            warp_status: Some(if location.warp {
+                                "on".to_owned()
+                            } else {
+                                "off".to_owned()
+                            }),
+                            ..Default::default()
+                        },
+                    });
                 }
                 apply_exit(&mut snapshot, exit);
             }
